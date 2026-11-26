@@ -12,7 +12,19 @@ typedef enum {
     SEND_RGB_SETTINGS,
     SEND_KEY_CONFIG,
     SEND_KEY_REBIND,
-    SWITCH_RGB_MODE
+    SWITCH_RGB_MODE,
+    RECEIVE_PER_KEY_RGB,
+#ifdef XINPUT_ENABLE
+    RECEIVE_XINPUT_MODE,
+    RECEIVE_XINPUT_MAPPING,
+#endif
+#ifdef PCILABS_TRAVEL_TELEMETRY
+    SEND_KEY_TRAVEL = 13,
+#endif
+#ifdef PCILABS_LAYERED_LIGHTING
+    RECEIVE_LIGHTING_STACK = 14,
+    RECEIVE_LIGHTING_PALETTE = 15,
+#endif
 } report_id_t;
 
 void raw_hid_send_rgb_settings(void);

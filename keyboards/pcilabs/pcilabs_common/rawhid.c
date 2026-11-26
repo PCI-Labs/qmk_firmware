@@ -1,14 +1,91 @@
 #include "rawhid.h"
+#ifdef XINPUT_ENABLE
+#    include "xinput_moon.h"
+#endif
 #include "pcilabs_common.h"
 #include "analogkeys.h"
 #include "scanfunctions.h"
 #include "quantum.h"
+#include "deferred_exec.h"
 #include <stdint.h>
+#include <stdbool.h>
 #include <string.h>
 #include "config.h"
 #include "color.h"
 #include "rgb_matrix.h"
 #include "raw_hid.h"
+#ifdef PCILABS_LAYERED_LIGHTING
+#    include "moon_lighting.h"
+#endif
+
+#ifdef PCILABS_TRAVEL_TELEMETRY
+#    include "multiplexer/multiplexer.h"
+
+enum { TRAVEL_VERSION = 1, TRAVEL_HEADER_SIZE = 4, TRAVEL_REPORT_SIZE = 32 };
+_Static_assert(TRAVEL_HEADER_SIZE + MATRIX_COLS * sizeof(uint16_t) == TRAVEL_REPORT_SIZE, "Travel report must fit one matrix row");
+
+static uint16_t travel_snapshot[MATRIX_ROWS][MATRIX_COLS];
+static uint8_t travel_sequence;
+static bool travel_snapshot_valid;
+
+static void raw_hid_send_key_travel(const uint8_t *request, uint8_t length) {
+    if (length < TRAVEL_HEADER_SIZE || request[1] != TRAVEL_VERSION || request[3] >= MATRIX_ROWS) return;
+
+    const uint8_t sequence = request[2];
+    const uint8_t row = request[3];
+    if (row == 0) {
+        // Unsensed matrix positions remain 0xFFFF in the snapshot.
+        memset(travel_snapshot, 0xFF, sizeof(travel_snapshot));
+        for (uint8_t mux = 0; mux < MUXES; ++mux) {
+            for (uint8_t channel = 0; channel < MUX_CHANNELS; ++channel) {
+                const mux_t position = mux_index[mux][channel];
+                if (position.row >= MATRIX_ROWS || position.col >= MATRIX_COLS) continue;
+                travel_snapshot[position.row][position.col] = keys[position.row][position.col].value;
+            }
+        }
+        travel_sequence = sequence;
+        travel_snapshot_valid = true;
+    } else if (!travel_snapshot_valid || sequence != travel_sequence) {
+        return;
+    }
+
+    uint8_t report[TRAVEL_REPORT_SIZE] = {SEND_KEY_TRAVEL, TRAVEL_VERSION, sequence, row};
+    for (uint8_t col = 0; col < MATRIX_COLS; ++col) {
+        const uint16_t travel = travel_snapshot[row][col];
+        report[TRAVEL_HEADER_SIZE + col * 2] = (uint8_t)travel;
+        report[TRAVEL_HEADER_SIZE + col * 2 + 1] = (uint8_t)(travel >> 8);
+    }
+    raw_hid_send(report, sizeof(report));
+}
+#endif
+
+#ifdef RGB_MATRIX_CUSTOM_KB
+bool pcilabs_set_key_rgb_color(uint8_t key_id, uint8_t red, uint8_t green, uint8_t blue);
+void pcilabs_save_key_rgb_colors(void);
+
+#ifdef DEFERRED_EXEC_ENABLE
+static deferred_token per_key_rgb_save_token;
+static bool per_key_rgb_save_scheduled;
+
+static uint32_t pcilabs_per_key_rgb_save_callback(uint32_t trigger_time, void *cb_arg) {
+    pcilabs_save_key_rgb_colors();
+    per_key_rgb_save_scheduled = false;
+    return 0;
+}
+#endif
+
+static void pcilabs_schedule_key_rgb_save(void) {
+#ifdef DEFERRED_EXEC_ENABLE
+    if (per_key_rgb_save_scheduled && extend_deferred_exec(per_key_rgb_save_token, 500)) return;
+
+    per_key_rgb_save_token = defer_exec(500, pcilabs_per_key_rgb_save_callback, NULL);
+    per_key_rgb_save_scheduled = per_key_rgb_save_token != INVALID_DEFERRED_TOKEN;
+    if (!per_key_rgb_save_scheduled) pcilabs_save_key_rgb_colors();
+#else
+    pcilabs_save_key_rgb_colors();
+#endif
+}
+#endif
 
 void raw_hid_send_rgb_settings(void){
     uint8_t data[32] = {0};
@@ -18,6 +95,11 @@ void raw_hid_send_rgb_settings(void){
     data[3] = rgb_matrix_get_val();
     data[4] = rgb_matrix_get_mode();
     data[5] = rgb_matrix_get_speed();
+#ifdef PCILABS_LAYERED_LIGHTING
+    data[6] = 0x4D;
+    data[7] = MOON_LIGHTING_VERSION;
+    data[8] = rgb_matrix_is_enabled();
+#endif
     raw_hid_send(data, 32);
 }
 
@@ -103,11 +185,13 @@ void raw_hid_send_all_key_configs(void) {
 }
 
 void raw_hid_receive(uint8_t *data, uint8_t length) {
+    if (!length) return;
     report_id_t report_id = data[0];
     switch (report_id) {
         case SEND_KEYBOARD_DATA:;
             break;
         case RECIEVE_RGB_SETTINGS:;
+            if (length < 6) break;
             uint8_t hue   = data[1];
             uint8_t sat   = data[2];
             uint8_t val   = data[3];
@@ -117,7 +201,48 @@ void raw_hid_receive(uint8_t *data, uint8_t length) {
             rgb_matrix_mode(mode);
             rgb_matrix_set_speed(speed);
             break;
+        case RECEIVE_PER_KEY_RGB: {
+#ifdef RGB_MATRIX_CUSTOM_KB
+            if (length < 2) break;
+            uint8_t count = data[1] > 7 ? 7 : data[1];
+            bool changed = false;
+            for (uint8_t entry = 0; entry < count; entry++) {
+                const uint8_t offset = 2 + entry * 4;
+                if (length < offset + 4) break;
+                changed |= pcilabs_set_key_rgb_color(
+                    data[offset], data[offset + 1], data[offset + 2], data[offset + 3]
+                );
+            }
+            if (changed) pcilabs_schedule_key_rgb_save();
+#endif
+            break;
+        }
+#ifdef PCILABS_LAYERED_LIGHTING
+        case RECEIVE_LIGHTING_STACK:
+            if (pcilabs_lighting_apply(data, length)) pcilabs_schedule_key_rgb_save();
+            raw_hid_send_rgb_settings();
+            break;
+        case RECEIVE_LIGHTING_PALETTE:
+            pcilabs_lighting_stage_palette(data, length);
+            break;
+#endif
+#ifdef XINPUT_ENABLE
+        case RECEIVE_XINPUT_MODE:
+            if (length >= 2) pcilabs_xinput_set_mode(data[1]);
+            break;
+        case RECEIVE_XINPUT_MAPPING:
+            if (length >= 2 && data[1] <= (length - 2) / 2) {
+                pcilabs_xinput_set_targets(&data[2], data[1]);
+            }
+            break;
+#endif
+#ifdef PCILABS_TRAVEL_TELEMETRY
+        case SEND_KEY_TRAVEL:
+            raw_hid_send_key_travel(data, length);
+            break;
+#endif
         case RECIEVE_KEY_CONFIG:;
+            if (length < 13 || data[1] >= MATRIX_ROWS) break;
             /* new report structure:
                 id, row_num, row_low, row_high, switch_type, mode,
                 actuation_point_low, actuation_point_high, press_sensitivity,
@@ -137,12 +262,22 @@ void raw_hid_receive(uint8_t *data, uint8_t length) {
             };
             for (uint8_t col = 0; col < MATRIX_COLS; col++) {
                 if ((row_val >> col) & 1) {
+#ifdef XINPUT_ENABLE
+                    new_config.gamepad_target = keys[row][col].gamepad_target;
+#endif
+#ifdef PCILABS_GD32_LUT_CALIBRATION
+                    new_config.switch_type = keys[row][col].switch_type;
+#endif
                     memcpy(keys[row][col].config_raw, new_config.config_raw, EECONFIG_KEY_DATA_SIZE);
                 }
             }
+#ifndef PCILABS_GD32_LUT_CALIBRATION
             lut_init();
-            values_save();                                                                 
+#endif
+            values_save();
+#ifndef PCILABS_GD32_LUT_CALIBRATION
             get_sensor_offsets();
+#endif
             break;
         case RECIEVE_KEY_REBIND:;
             /* new rebind structure: id, [layer, row, col, keycode], ..., 69 {finish marker} */

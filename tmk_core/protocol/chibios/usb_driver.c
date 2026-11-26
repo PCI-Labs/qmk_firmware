@@ -82,7 +82,7 @@ void usb_endpoint_in_init(usb_endpoint_in_t *endpoint) {
     usb_endpoint_config_t *config = &endpoint->config;
     endpoint->ep_config.in_state  = &endpoint->ep_in_state;
 
-#if defined(USB_ENDPOINTS_ARE_REORDERABLE)
+#if defined(USB_ENDPOINTS_ARE_REORDERABLE) || defined(XINPUT_ENABLE)
     if (endpoint->is_shared) {
         endpoint->ep_config.out_state = &endpoint->ep_out_state;
     }
@@ -172,11 +172,14 @@ void usb_endpoint_in_configure_cb(usb_endpoint_in_t *endpoint) {
 }
 
 void usb_endpoint_out_configure_cb(usb_endpoint_out_t *endpoint) {
-    /* The current assumption is that there are no standalone OUT endpoints,
-     * therefore if we share an endpoint with an IN endpoint, it is already
-     * initialized. */
 #if !defined(USB_ENDPOINTS_ARE_REORDERABLE)
-    usbInitEndpointI(endpoint->config.usbp, endpoint->config.ep, &endpoint->ep_config);
+    // The XInput interrupt endpoint was configured for both directions by the IN loop.
+#    ifdef XINPUT_ENABLE
+    if (endpoint->config.ep != XINPUT_OUT_EPNUM)
+#    endif
+    {
+        usbInitEndpointI(endpoint->config.usbp, endpoint->config.ep, &endpoint->ep_config);
+    }
 #endif
     ibqResetI(&endpoint->ibqueue);
     bqResumeX(&endpoint->ibqueue);

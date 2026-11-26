@@ -18,6 +18,12 @@ SPDX-License-Identifier: GPL-2.0-or-later
 #include "pcilabs_common/sma.h"
 
 #include "multiplexer.h"
+#ifdef PCILABS_LAYERED_LIGHTING
+#    include "moon_lighting.h"
+#endif
+#ifdef XINPUT_ENABLE
+#    include "pcilabs_common/xinput_moon.h"
+#endif
 
 //extern ADCManager  adcManager;
 extern const mux_t mux_index[MUXES][MUX_CHANNELS];
@@ -39,6 +45,11 @@ extern matrix_row_t previous_matrix[MATRIX_ROWS];
 
 bool matrix_scan_custom(matrix_row_t current_matrix[]) {
     memcpy(previous_matrix, current_matrix, sizeof(previous_matrix));
+#ifdef XINPUT_ENABLE
+    static matrix_row_t physical_matrix[MATRIX_ROWS];
+#else
+    matrix_row_t *physical_matrix = current_matrix;
+#endif
     for (uint8_t channel = 0; channel < MUX_CHANNELS; ++channel) {
         uint8_t channel_greycoded = (channel >> 1) ^ channel;
         select_mux(channel_greycoded);
@@ -53,8 +64,15 @@ bool matrix_scan_custom(matrix_row_t current_matrix[]) {
             key->raw          = analogReadPin(mux_pins[mux]);
             SMA_filter(key);
             key->value = (*key->lut)[key->offset + key->raw];
-            matrix_read_mode_array[key->mode](&current_matrix[mux_idx->row], mux_idx->col, key);
+            matrix_read_mode_array[key->mode](&physical_matrix[mux_idx->row], mux_idx->col, key);
+#ifdef PCILABS_LAYERED_LIGHTING
+            pcilabs_lighting_track_key(mux_idx->row, mux_idx->col,
+                                      physical_matrix[mux_idx->row] & ((matrix_row_t)1 << mux_idx->col), key->value);
+#endif
         }
     }
+#ifdef XINPUT_ENABLE
+    pcilabs_xinput_update(physical_matrix, current_matrix);
+#endif
     return memcmp(previous_matrix, current_matrix, sizeof(previous_matrix)) != 0;
 }

@@ -34,6 +34,26 @@ void restart_usb_driver(USBDriver *usbp);
 
 bool send_report(usb_endpoint_in_lut_t endpoint, void *report, size_t size);
 
+#ifdef XINPUT_ENABLE
+typedef struct __attribute__((packed)) {
+    uint8_t type;
+    uint8_t size;
+    uint16_t buttons;
+    uint8_t left_trigger;
+    uint8_t right_trigger;
+    int16_t left_x;
+    int16_t left_y;
+    int16_t right_x;
+    int16_t right_y;
+    uint8_t reserved[6];
+} xinput_report_t;
+_Static_assert(sizeof(xinput_report_t) == 20, "Invalid XInput report size");
+
+bool usb_xinput_send(const xinput_report_t *report);
+void usb_xinput_drain_output(void);
+uint32_t usb_xinput_session(void);
+#endif
+
 /* ---------------
  * USB Event queue
  * ---------------

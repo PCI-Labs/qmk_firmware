@@ -19,8 +19,10 @@ static bool PIXEL_FRACTAL(effect_params_t* params) {
         return 3000 / scale16by8(qadd8(rgb_matrix_config.speed, 16), 16);
     }
 
-    if (params->init) {
+    if (params->init && params->iter == 0) {
         rgb_matrix_set_color_all(0, 0, 0);
+        memset(led, 0, sizeof(led));
+        wait_timer = 0;
     }
 
     RGB_MATRIX_USE_LIMITS(led_min, led_max);

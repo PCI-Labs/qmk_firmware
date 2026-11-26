@@ -82,8 +82,9 @@
             }                                                                                          \
         }
 
-#else
+#endif
 
+#if defined(USB_ENDPOINTS_ARE_REORDERABLE) || defined(XINPUT_ENABLE)
 #    define QMK_USB_ENDPOINT_IN_SHARED(mode, ep_size, ep_num, _buffer_capacity, _usb_requests_cb, _report_storage) \
         {                                                                                                          \
             .usb_requests_cb = _usb_requests_cb, .is_shared = true, .report_storage = _report_storage,             \
@@ -108,6 +109,9 @@
             }                                                                                                      \
         }
 
+#endif
+
+#if defined(USB_ENDPOINTS_ARE_REORDERABLE)
 /* The current assumption is that there are no standalone OUT endpoints, so the
  * OUT endpoint is always initialized by the IN endpoint. */
 #    define QMK_USB_ENDPOINT_OUT(mode, ep_size, ep_num, _buffer_capacity)                              \
@@ -158,7 +162,7 @@ typedef struct {
     output_buffers_queue_t obqueue;
     USBEndpointConfig      ep_config;
     USBInEndpointState     ep_in_state;
-#if defined(USB_ENDPOINTS_ARE_REORDERABLE)
+#if defined(USB_ENDPOINTS_ARE_REORDERABLE) || defined(XINPUT_ENABLE)
     USBOutEndpointState ep_out_state;
     bool                is_shared;
 #endif

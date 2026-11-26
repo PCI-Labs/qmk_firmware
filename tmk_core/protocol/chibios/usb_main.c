@@ -54,6 +54,10 @@ extern keymap_config_t keymap_config;
 extern usb_endpoint_in_t  usb_endpoints_in[USB_ENDPOINT_IN_COUNT];
 extern usb_endpoint_out_t usb_endpoints_out[USB_ENDPOINT_OUT_COUNT];
 
+#ifdef XINPUT_ENABLE
+static uint32_t xinput_session;
+#endif
+
 uint8_t _Alignas(2) keyboard_idle     = 0;
 uint8_t _Alignas(2) keyboard_protocol = 1;
 uint8_t keyboard_led_state            = 0;
@@ -157,10 +161,16 @@ void usb_event_queue_task(void) {
                 usb_event_suspend_handler();
                 break;
             case USB_EVENT_WAKEUP:
+#ifdef XINPUT_ENABLE
+                xinput_session++;
+#endif
                 last_suspend_state = false;
                 usb_event_wakeup_handler();
                 break;
             case USB_EVENT_CONFIGURED:
+#ifdef XINPUT_ENABLE
+                xinput_session++;
+#endif
                 usb_device_state_set_configuration(USB_DRIVER.configuration != 0, USB_DRIVER.configuration);
                 break;
             case USB_EVENT_UNCONFIGURED:
@@ -260,8 +270,23 @@ static void set_led_transfer_cb(USBDriver *usbp) {
 static bool usb_requests_hook_cb(USBDriver *usbp) {
     usb_control_request_t *setup = (usb_control_request_t *)usbp->setup;
 
+#ifdef XINPUT_ENABLE
+    if (setup->bRequest == XINPUT_MS_VENDOR_CODE) {
+        const void *address = NULL;
+        uint16_t size = get_xinput_os_descriptor(setup->bmRequestType, setup->wValue.word, setup->wIndex, &address);
+        if (size) {
+            if (size > setup->wLength) size = setup->wLength;
+            usbSetupTransfer(usbp, (uint8_t *)address, size, NULL);
+            return true;
+        }
+    }
+#endif
+
     /* Handle HID class specific requests */
     if ((setup->bmRequestType & (USB_RTYPE_TYPE_MASK | USB_RTYPE_RECIPIENT_MASK)) == (USB_RTYPE_TYPE_CLASS | USB_RTYPE_RECIPIENT_INTERFACE)) {
+#ifdef XINPUT_ENABLE
+        if (setup->wIndex == XINPUT_INTERFACE) return false;
+#endif
         switch (setup->bmRequestType & USB_RTYPE_DIR_MASK) {
             case USB_RTYPE_DIR_DEV2HOST:
                 switch (setup->bRequest) {
@@ -455,6 +480,26 @@ static void flush_report_buffered(usb_endpoint_in_lut_t endpoint, bool padded) {
 static bool receive_report(usb_endpoint_out_lut_t endpoint, void *report, size_t size) {
     return usb_endpoint_out_receive(&usb_endpoints_out[endpoint], (uint8_t *)report, size, TIME_IMMEDIATE);
 }
+
+#ifdef XINPUT_ENABLE
+bool usb_xinput_send(const xinput_report_t *report) {
+    usb_endpoint_in_t *endpoint = &usb_endpoints_in[USB_ENDPOINT_IN_XINPUT];
+    if (usbGetDriverStateI(&USB_DRIVER) != USB_ACTIVE || !usb_endpoint_in_is_inactive(endpoint)) {
+        return false;
+    }
+    return usb_endpoint_in_send(endpoint, (const uint8_t *)report, sizeof(*report), TIME_IMMEDIATE, false);
+}
+
+void usb_xinput_drain_output(void) {
+    // The board has no rumble motor. Consume LED and rumble commands to keep OUT available.
+    uint8_t buffer[XINPUT_EPSIZE];
+    receive_report(USB_ENDPOINT_OUT_XINPUT, buffer, sizeof(buffer));
+}
+
+uint32_t usb_xinput_session(void) {
+    return xinput_session;
+}
+#endif
 
 void send_keyboard(report_keyboard_t *report) {
     /* If we're in Boot Protocol, don't send any report ID or other funky fields */

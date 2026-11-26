@@ -20,28 +20,25 @@ void lut_init(void) {
     }
 }
 
+#ifndef PCILABS_GD32_LUT_CALIBRATION
 void get_sensor_offsets(void) {
     matrix_scan();
     for (uint8_t row = 0; row < MATRIX_ROWS; row++) {
         for (uint8_t col = 0; col < MATRIX_COLS; col++) {
-            analog_key_t  *key            = &keys[row][col];
+            analog_key_t *key = &keys[row][col];
             const uint16_t rest_adc_value = distance_to_adc(0, key->switch_type);
-            key->offset                   = rest_adc_value - key->raw;
-            if (key->offset < -230) {
-                key->switch_type = latenpow;    
-            } else if (key->offset > -200) {
-                key->switch_type = KS_20; 
+            const int32_t selection_offset = (int32_t)rest_adc_value - key->raw;
+            if (selection_offset < -230) {
+                key->switch_type = latenpow;
+            } else if (selection_offset > -200) {
+                key->switch_type = KS_20;
             }
-            
-       //      if (key->offset < -200) {
-         //       key->switch_type = KS_20; 
-           //  } 
+            key->offset = selection_offset;
             key->lut = &luts[key->switch_type].values;
-            
         }
     }
 }
-
+#endif
 
 void update_extremum(analog_key_t *key) {
     key->extremum = key->value;

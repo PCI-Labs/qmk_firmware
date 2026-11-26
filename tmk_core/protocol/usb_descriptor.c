@@ -1032,6 +1032,38 @@ const USB_Descriptor_Configuration_t PROGMEM ConfigurationDescriptor = {
         .PollingIntervalMS      = USB_POLLING_INTERVAL_MS
     },
 #endif
+#ifdef XINPUT_ENABLE
+    /* Xbox 360 wired controller interface, as used by Keychron's QMK fork. */
+    .XInput_Interface = {
+        .Header = { .Size = sizeof(USB_Descriptor_Interface_t), .Type = DTYPE_Interface },
+        .InterfaceNumber   = XINPUT_INTERFACE,
+        .TotalEndpoints    = 2,
+        .Class             = 0xFF,
+        .SubClass          = 0x5D,
+        .Protocol          = 0x01,
+        .InterfaceStrIndex = NO_DESCRIPTOR
+    },
+    .XInput_ClassDescriptor = {
+        17, 0x21, 0x00, 0x01, 0x01, 0x25,
+        ENDPOINT_DIR_IN | XINPUT_IN_EPNUM, 0x14, 0x00, 0x00,
+        0x00, 0x00, 0x13, ENDPOINT_DIR_OUT | XINPUT_OUT_EPNUM,
+        0x08, 0x00, 0x00
+    },
+    .XInput_INEndpoint = {
+        .Header = { .Size = sizeof(USB_Descriptor_Endpoint_t), .Type = DTYPE_Endpoint },
+        .EndpointAddress   = ENDPOINT_DIR_IN | XINPUT_IN_EPNUM,
+        .Attributes        = EP_TYPE_INTERRUPT | ENDPOINT_ATTR_NO_SYNC | ENDPOINT_USAGE_DATA,
+        .EndpointSize      = XINPUT_EPSIZE,
+        .PollingIntervalMS = 1
+    },
+    .XInput_OUTEndpoint = {
+        .Header = { .Size = sizeof(USB_Descriptor_Endpoint_t), .Type = DTYPE_Endpoint },
+        .EndpointAddress   = ENDPOINT_DIR_OUT | XINPUT_OUT_EPNUM,
+        .Attributes        = EP_TYPE_INTERRUPT | ENDPOINT_ATTR_NO_SYNC | ENDPOINT_USAGE_DATA,
+        .EndpointSize      = XINPUT_EPSIZE,
+        .PollingIntervalMS = 1
+    },
+#endif
 };
 
 /*
@@ -1069,6 +1101,56 @@ const USB_Descriptor_String_t PROGMEM SerialNumberString = {
     },
     .UnicodeString              = USBSTR(SERIAL_NUMBER)
 };
+#endif
+
+#ifdef XINPUT_ENABLE
+static const USB_Descriptor_String_t PROGMEM xinput_os_string = {
+    .Header = { .Size = 18, .Type = DTYPE_String },
+    .UnicodeString = { 'M', 'S', 'F', 'T', '1', '0', '0', XINPUT_MS_VENDOR_CODE }
+};
+
+static const uint8_t PROGMEM xinput_compatible_id[] = {
+    40, 0, 0, 0,       // Total length
+    0x00, 0x01,        // Version 1.0
+    0x04, 0x00,        // Extended compatible ID descriptor
+    1, 0, 0, 0, 0, 0, 0, 0,
+    XINPUT_INTERFACE, 1,
+    'X', 'U', 'S', 'B', '1', '0', 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0
+};
+
+static const uint8_t PROGMEM xinput_properties_descriptor[] =
+{
+    0x92, 0x00, 0x00, 0x00,    // dwLength
+    0x00, 0x01,                // bcdVersion: 1.00
+    0x05, 0x00,                // wIndex: extended properties
+    0x01, 0x00,                // wCount (number of sections)
+    0x88, 0x00, 0x00, 0x00,    // dwSize of first section
+    0x07, 0x00, 0x00, 0x00,    // dwPropertyDataType: REG_MULTI_SZ
+    0x2a, 0x00,                // wPropertyNameLength
+    'D',0,'e',0,'v',0,'i',0,'c',0,'e',0,'I',0,'n',0,'t',0,'e',0,'r',0,
+    'f',0,'a',0,'c',0,'e',0,'G',0,'U',0,'I',0,'D',0,'s',0,0,0,
+    0x50, 0x00, 0x00, 0x00,    // dwPropertyDataLength
+    '{',0,'9',0,'9',0,'c',0,'4',0,'b',0,'b',0,'b',0,'0',0,'-',0,
+    'e',0,'9',0,'2',0,'5',0,'-',0,'4',0,'3',0,'9',0,'7',0,'-',0,
+    'a',0,'f',0,'e',0,'e',0,'-',0,'9',0,'8',0,'1',0,'c',0,'d',0,
+    '0',0,'7',0,'0',0,'2',0,'1',0,'6',0,'3',0,'}',0,0,0,0,0,
+};
+
+uint16_t get_xinput_os_descriptor(uint8_t request_type, uint16_t value, uint16_t index, const void **address) {
+    if (request_type == 0xC0 && index == 4 && value == 0) {
+        *address = xinput_compatible_id;
+        return sizeof(xinput_compatible_id);
+    }
+
+    if (request_type == 0xC1 && index == 5 && value == XINPUT_INTERFACE) {
+        *address = xinput_properties_descriptor;
+        return sizeof(xinput_properties_descriptor);
+    }
+
+    return 0;
+}
 #endif
 
 // clang-format on
@@ -1114,6 +1196,12 @@ uint16_t get_usb_descriptor(const uint16_t wValue, const uint16_t wIndex, const 
                     Size    = pgm_read_byte(&ProductString.Header.Size);
 
                     break;
+#ifdef XINPUT_ENABLE
+                case 0xEE:
+                    Address = &xinput_os_string;
+                    Size    = pgm_read_byte(&xinput_os_string.Header.Size);
+                    break;
+#endif
 #if defined(SERIAL_NUMBER)
                 case 0x03:
                     Address = &SerialNumberString;
@@ -1129,6 +1217,12 @@ uint16_t get_usb_descriptor(const uint16_t wValue, const uint16_t wIndex, const 
             break;
         case HID_DTYPE_HID:
             switch (wIndex) {
+#ifdef XINPUT_ENABLE
+                case XINPUT_INTERFACE:
+                    Address = &ConfigurationDescriptor.XInput_ClassDescriptor;
+                    Size    = sizeof(ConfigurationDescriptor.XInput_ClassDescriptor);
+                    break;
+#endif
 #ifndef KEYBOARD_SHARED_EP
                 case KEYBOARD_INTERFACE:
                     Address = &ConfigurationDescriptor.Keyboard_HID;

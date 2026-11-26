@@ -42,6 +42,12 @@ __attribute__((weak)) RGB rgb_matrix_hsv_to_rgb(HSV hsv) {
 // Generic effect runners
 #include "rgb_matrix_runners.inc"
 
+#ifdef PCILABS_LAYERED_LIGHTING
+static RGB *rgb_matrix_effect_buffer;
+static bool rgb_matrix_run_effect(uint8_t effect, effect_params_t *params);
+static void rgb_matrix_set_lighting_profile(HSV hsv, uint8_t speed);
+#endif
+
 // ------------------------------------------
 // -----Begin rgb effect includes macros-----
 #define RGB_MATRIX_EFFECT(name)
@@ -144,10 +150,26 @@ void rgb_matrix_update_pwm_buffers(void) {
 }
 
 void rgb_matrix_set_color(int index, uint8_t red, uint8_t green, uint8_t blue) {
+#ifdef PCILABS_LAYERED_LIGHTING
+    if (rgb_matrix_effect_buffer) {
+        if (index >= 0 && index < RGB_MATRIX_LED_COUNT) {
+            rgb_matrix_effect_buffer[index] = (RGB){.r = red, .g = green, .b = blue};
+        }
+        return;
+    }
+#endif
     rgb_matrix_driver.set_color(index, red, green, blue);
 }
 
 void rgb_matrix_set_color_all(uint8_t red, uint8_t green, uint8_t blue) {
+#ifdef PCILABS_LAYERED_LIGHTING
+    if (rgb_matrix_effect_buffer) {
+        for (uint8_t led = 0; led < RGB_MATRIX_LED_COUNT; ++led) {
+            rgb_matrix_effect_buffer[led] = (RGB){.r = red, .g = green, .b = blue};
+        }
+        return;
+    }
+#endif
 #if defined(RGB_MATRIX_SPLIT)
     for (uint8_t i = 0; i < RGB_MATRIX_LED_COUNT; i++)
         rgb_matrix_set_color(i, red, green, blue);
@@ -199,9 +221,13 @@ void rgb_matrix_handle_key_event(uint8_t row, uint8_t col, bool pressed) {
     if (pressed)
 #    endif // defined(RGB_MATRIX_KEYRELEASES)
     {
+#ifdef PCILABS_LAYERED_LIGHTING
+        pcilabs_lighting_heatmap_key_event(row, col);
+#else
         if (rgb_matrix_config.mode == RGB_MATRIX_TYPING_HEATMAP) {
             process_rgb_matrix_typing_heatmap(row, col);
         }
+#endif
     }
 #endif // defined(RGB_MATRIX_FRAMEBUFFER_EFFECTS) && defined(ENABLE_RGB_MATRIX_TYPING_HEATMAP)
 }
@@ -278,35 +304,25 @@ static void rgb_task_start(void) {
     rgb_task_state = RENDERING;
 }
 
-static void rgb_task_render(uint8_t effect) {
-    bool rendering         = false;
-    rgb_effect_params.init = (effect != rgb_last_effect) || (rgb_matrix_config.enable != rgb_last_enable);
-    if (rgb_effect_params.flags != rgb_matrix_config.flags) {
-        rgb_effect_params.flags = rgb_matrix_config.flags;
-        rgb_matrix_set_color_all(0, 0, 0);
-    }
-
+static bool rgb_matrix_run_effect(uint8_t effect, effect_params_t *params) {
     // each effect can opt to do calculations
     // and/or request PWM buffer updates.
     switch (effect) {
         case RGB_MATRIX_NONE:
-            rendering = rgb_matrix_none(&rgb_effect_params);
-            break;
+            return rgb_matrix_none(params);
 
 // ---------------------------------------------
 // -----Begin rgb effect switch case macros-----
-#define RGB_MATRIX_EFFECT(name, ...)          \
-    case RGB_MATRIX_##name:                   \
-        rendering = name(&rgb_effect_params); \
-        break;
+#define RGB_MATRIX_EFFECT(name, ...) \
+    case RGB_MATRIX_##name:          \
+        return name(params);
 #include "rgb_matrix_effects.inc"
 #undef RGB_MATRIX_EFFECT
 
 #if defined(RGB_MATRIX_CUSTOM_KB) || defined(RGB_MATRIX_CUSTOM_USER)
-#    define RGB_MATRIX_EFFECT(name, ...)          \
-        case RGB_MATRIX_CUSTOM_##name:            \
-            rendering = name(&rgb_effect_params); \
-            break;
+#    define RGB_MATRIX_EFFECT(name, ...) \
+        case RGB_MATRIX_CUSTOM_##name:   \
+            return name(params);
 #    ifdef RGB_MATRIX_CUSTOM_KB
 #        include "rgb_matrix_kb.inc"
 #    endif
@@ -318,14 +334,30 @@ static void rgb_task_render(uint8_t effect) {
             // -----End rgb effect switch case macros-------
             // ---------------------------------------------
 
-        // Factory default magic value
-        case UINT8_MAX: {
-            rgb_matrix_test();
-            rgb_task_state = FLUSHING;
-        }
-            return;
+    }
+    return false;
+}
+
+static void rgb_task_render(uint8_t effect) {
+    rgb_effect_params.init = (effect != rgb_last_effect) || (rgb_matrix_config.enable != rgb_last_enable);
+    if (rgb_effect_params.flags != rgb_matrix_config.flags) {
+        rgb_effect_params.flags = rgb_matrix_config.flags;
+        rgb_matrix_set_color_all(0, 0, 0);
     }
 
+    if (effect == UINT8_MAX) {
+        rgb_matrix_test();
+        rgb_task_state = FLUSHING;
+        return;
+    }
+
+#ifdef PCILABS_LAYERED_LIGHTING
+    const bool rendering = effect > RGB_MATRIX_NONE && effect < RGB_MATRIX_EFFECT_MAX
+                               ? pcilabs_lighting_render(effect, &rgb_effect_params)
+                               : rgb_matrix_run_effect(effect, &rgb_effect_params);
+#else
+    const bool rendering = rgb_matrix_run_effect(effect, &rgb_effect_params);
+#endif
     rgb_effect_params.iter++;
 
     // next task
@@ -373,7 +405,23 @@ void rgb_matrix_task(void) {
                 if (rgb_task_state == FLUSHING) { // ensure we only draw basic indicators once rendering is finished
                     rgb_matrix_indicators();
                 }
+#ifdef PCILABS_LAYERED_LIGHTING
+                // The compositor can take more steps than a single RGB Matrix effect.
+                // Run advanced indicators against the completed frame.
+                if (rgb_task_state == FLUSHING) {
+                    rgb_matrix_indicators_advanced_kb(0, RGB_MATRIX_LED_COUNT);
+                    if (effect < RGB_MATRIX_EFFECT_MAX) {
+                        pcilabs_lighting_draw_rt(rgb_effect_params.flags);
+                        pcilabs_lighting_draw_caps(true, true);
+                    }
+                }
+#else
                 rgb_matrix_indicators_advanced(&rgb_effect_params);
+#endif
+#ifdef PCILABS_LAYERED_LIGHTING
+            } else if (pcilabs_lighting_draw_caps(false, !suspend_backlight)) {
+                rgb_task_state = FLUSHING;
+#endif
             }
             break;
         case FLUSHING:
@@ -471,7 +519,12 @@ void rgb_matrix_init(void) {
 void rgb_matrix_set_suspend_state(bool state) {
 #ifdef RGB_MATRIX_SLEEP
     if (state && !suspend_state) { // only run if turning off, and only once
+#    ifdef PCILABS_LAYERED_LIGHTING
+        rgb_matrix_set_color_all(0, 0, 0);
+        caps_drawn_off = false;
+#    else
         rgb_task_render(0);        // turn off all LEDs when suspending
+#    endif
         rgb_task_flush(0);         // and actually flash led state to LEDs
     }
     suspend_state = state;
@@ -486,6 +539,9 @@ void rgb_matrix_toggle_eeprom_helper(bool write_to_eeprom) {
     rgb_matrix_config.enable ^= 1;
     rgb_task_state = STARTING;
     eeconfig_flag_rgb_matrix(write_to_eeprom);
+#ifdef PCILABS_LAYERED_LIGHTING
+    raw_hid_send_rgb_settings();
+#endif
     dprintf("rgb matrix toggle [%s]: rgb_matrix_config.enable = %u\n", (write_to_eeprom) ? "EEPROM" : "NOEEPROM", rgb_matrix_config.enable);
 }
 void rgb_matrix_toggle_noeeprom(void) {
@@ -518,6 +574,20 @@ void rgb_matrix_disable_noeeprom(void) {
 uint8_t rgb_matrix_is_enabled(void) {
     return rgb_matrix_config.enable;
 }
+
+#ifdef PCILABS_LAYERED_LIGHTING
+static void rgb_matrix_set_lighting_profile(HSV hsv, uint8_t speed) {
+    if (rgb_matrix_config.mode != RGB_MATRIX_CUSTOM_lighting_stack) {
+        rgb_matrix_config.mode = RGB_MATRIX_CUSTOM_lighting_stack;
+        rgb_task_state = STARTING;
+    } else if (!memcmp(&rgb_matrix_config.hsv, &hsv, sizeof(hsv)) && rgb_matrix_config.speed == speed) {
+        return;
+    }
+    rgb_matrix_config.hsv = hsv;
+    rgb_matrix_config.speed = speed;
+    eeconfig_flag_rgb_matrix(true);
+}
+#endif
 
 void rgb_matrix_mode_eeprom_helper(uint8_t mode, bool write_to_eeprom) {
     if (!rgb_matrix_config.enable) {

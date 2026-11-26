@@ -144,6 +144,12 @@ typedef struct {
     USB_HID_Descriptor_HID_t   Digitizer_HID;
     USB_Descriptor_Endpoint_t  Digitizer_INEndpoint;
 #endif
+#ifdef XINPUT_ENABLE
+    USB_Descriptor_Interface_t XInput_Interface;
+    uint8_t XInput_ClassDescriptor[17];
+    USB_Descriptor_Endpoint_t XInput_INEndpoint;
+    USB_Descriptor_Endpoint_t XInput_OUTEndpoint;
+#endif
 } USB_Descriptor_Configuration_t;
 
 /*
@@ -193,6 +199,9 @@ enum usb_interfaces {
 #if defined(DIGITIZER_ENABLE) && !defined(DIGITIZER_SHARED_EP)
     DIGITIZER_INTERFACE,
 #endif
+#ifdef XINPUT_ENABLE
+    XINPUT_INTERFACE,
+#endif
     TOTAL_INTERFACES
 };
 
@@ -205,6 +214,11 @@ enum usb_interfaces {
  */
 enum usb_endpoints {
     __unused_epnum__ = NEXT_EPNUM, // Endpoint numbering starts at 1
+
+#ifdef XINPUT_ENABLE
+    XINPUT_IN_EPNUM = NEXT_EPNUM,
+#    define XINPUT_OUT_EPNUM XINPUT_IN_EPNUM
+#endif
 
 #ifndef KEYBOARD_SHARED_EP
     KEYBOARD_IN_EPNUM = NEXT_EPNUM,
@@ -295,5 +309,11 @@ enum usb_endpoints {
 #define CDC_EPSIZE 16
 #define JOYSTICK_EPSIZE 8
 #define DIGITIZER_EPSIZE 8
+
+#ifdef XINPUT_ENABLE
+#    define XINPUT_EPSIZE 32
+#    define XINPUT_MS_VENDOR_CODE 4
+uint16_t get_xinput_os_descriptor(uint8_t request_type, uint16_t value, uint16_t index, const void **address);
+#endif
 
 uint16_t get_usb_descriptor(const uint16_t wValue, const uint16_t wIndex, const uint16_t wLength, const void** const DescriptorAddress);

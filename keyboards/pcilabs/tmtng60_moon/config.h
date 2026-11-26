@@ -7,6 +7,7 @@ SPDX-License-Identifier: GPL-2.0-or-later
 #define SERIAL_NUMBER "A02B2305W052H14688"
 #define RAW_USAGE_PAGE 0xFF60
 #define RAW_USAGE_ID 0x61
+#define PCILABS_TRAVEL_TELEMETRY
 
 #define MATRIX_ROWS 5
 #define MATRIX_COLS 14
@@ -26,5 +27,14 @@ SPDX-License-Identifier: GPL-2.0-or-later
 #define MUX_CHANNELS (1 << MUX_SELECTOR_BITS)
 
 
-#define DYNAMIC_KEYMAP_LAYER_COUNT 2
-// Define custom effects
+#define DYNAMIC_KEYMAP_LAYER_COUNT 3
+#define DYNAMIC_KEYMAP_MACRO_COUNT 0
+#define DYNAMIC_KEYMAP_MACRO_EEPROM_SIZE 0
+
+// Keep QMK's current 1 KiB EEPROM layout; RGB colors use a separate internal-flash sector.
+#define WEAR_LEVELING_BACKING_SIZE 2048
+#define WEAR_LEVELING_LOGICAL_SIZE 1024
+#define PCILABS_PER_KEY_RGB_LED_COUNT 65
+
+#define PCILABS_LAYERED_LIGHTING
+#define RGB_MATRIX_DEFAULT_MODE RGB_MATRIX_CUSTOM_lighting_stack

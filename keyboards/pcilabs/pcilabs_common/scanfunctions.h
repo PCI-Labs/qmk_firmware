@@ -14,7 +14,9 @@ void register_key(matrix_row_t *current_row, uint8_t current_col);
 
 void deregister_key(matrix_row_t *current_row, uint8_t current_col);
 
+#ifndef PCILABS_GD32_LUT_CALIBRATION
 void get_sensor_offsets(void);
+#endif
 
 void matrix_read_cols_dynamic_actuation(matrix_row_t *current_row, uint8_t current_col, analog_key_t *key);
 

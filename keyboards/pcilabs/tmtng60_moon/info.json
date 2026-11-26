@@ -25,7 +25,7 @@
     },
     "debounce": 0,
     "usb": {
-        "device_version": "0.0.1",
+        "device_version": "0.0.2",
         "pid": "0x0727",
         "vid": "0x0727"
     },

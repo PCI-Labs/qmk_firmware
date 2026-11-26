@@ -13,6 +13,10 @@ bool DIGITAL_RAIN(effect_params_t* params) {
     const uint8_t pure_green_intensity = (((uint16_t)rgb_matrix_config.hsv.v) * 3) >> 2;
     const uint8_t max_brightness_boost = (((uint16_t)rgb_matrix_config.hsv.v) * 3) >> 2;
     const uint8_t max_intensity        = rgb_matrix_config.hsv.v;
+    if (max_intensity < 2) {
+        rgb_matrix_set_color_all(0, 0, 0);
+        return false;
+    }
     const uint8_t decay_ticks          = 0xff / max_intensity;
 
     static uint8_t drop  = 0;
@@ -22,6 +26,7 @@ bool DIGITAL_RAIN(effect_params_t* params) {
         rgb_matrix_set_color_all(0, 0, 0);
         memset(g_rgb_frame_buffer, 0, sizeof(g_rgb_frame_buffer));
         drop = 0;
+        decay = 0;
     }
 
     decay++;

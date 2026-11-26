@@ -7,6 +7,7 @@ SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <stdint.h>
 #include <stdbool.h>
+#include <stddef.h>
 #include "config.h"
 
 
@@ -24,11 +25,13 @@ typedef union {
         uint8_t       press_hysteresis;
         uint8_t       release_hysteresis;
         uint8_t       deadzone;
+        uint8_t       gamepad_target;      // Former trailing padding in the EEPROM record.
         // uint16_t      dks_actuation_point;
     };
     uint8_t config_raw[EECONFIG_KEY_DATA_SIZE];
 } key_config_t;
 _Static_assert(sizeof(key_config_t) == EECONFIG_KEY_DATA_SIZE, "Size mismatch");
+_Static_assert(offsetof(key_config_t, gamepad_target) == 7, "Key config EEPROM layout changed");
 
 typedef struct {
     uint16_t value;

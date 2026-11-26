@@ -8,11 +8,17 @@ SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "analogkeys.h"
 
+#ifdef PCILABS_GD32_FLOAT_LUT
+typedef float lut_scalar_t;
+#else
+typedef double lut_scalar_t;
+#endif
+
 typedef struct {
-    const double a;
-    const double b;
-    const double c;
-    const double d;
+    const lut_scalar_t a;
+    const lut_scalar_t b;
+    const lut_scalar_t c;
+    const lut_scalar_t d;
     uint16_t      values[ADC_RESOLUTION_MAX];
 } lut_t;
 

@@ -7,7 +7,7 @@ SPDX-License-Identifier: GPL-2.0-or-later
 #define SERIAL_NUMBER "A02B2305W052H14687"
 #define RAW_USAGE_PAGE 0xFF60
 #define RAW_USAGE_ID 0x61
-
+#define USB_POLLING_INTERVAL_MS 1
 #define MATRIX_ROWS 1
 #define MATRIX_COLS 3
 #define MUXES 0

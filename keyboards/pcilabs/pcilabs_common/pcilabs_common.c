@@ -20,6 +20,9 @@
 #include "scanfunctions.h"
 #include "print.h"
 #include "rawhid.h"
+#ifdef XINPUT_ENABLE
+#    include "xinput_moon.h"
+#endif
 #include "lut.h"
 #include "matrix.h"         // For matrix_scan(), matrix_get_row() if needed
 #include "deferred_exec.h"  // For deferred_token, defer_exec(), extend_deferred_exec()
@@ -29,6 +32,11 @@
 // -----------------------------------------------------------------------------
 extern const key_config_t key_config_default;
 extern lut_t              luts[];
+
+#ifdef RGB_MATRIX_CUSTOM_KB
+void pcilabs_load_key_rgb_colors(void);
+void pcilabs_reset_key_rgb_colors(void);
+#endif
 
 extern uint16_t PROGMEM keymaps[][MATRIX_ROWS][MATRIX_COLS];
 
@@ -99,6 +107,7 @@ uint32_t debug_print_callback(uint32_t trigger_time, void *cb_arg) {
 #endif 
 
 
+#ifndef PCILABS_GD32_LUT_CALIBRATION
 deferred_token idle_recalibrate_token;
 
 
@@ -137,7 +146,8 @@ bool process_record_kb(uint16_t keycode, keyrecord_t *record) {
     return true; 
 }
 
-#endif 
+#endif
+#endif
 
 
 void values_save(void) {
@@ -151,19 +161,38 @@ void values_save(void) {
         }
     }
     kb_config.magic = eeconfig_magic_const;
+#ifdef XINPUT_ENABLE
+    // Matrix position (2, 13) has no sensor on TMTNG60 Moon. Its former padding byte
+    // marks an XInput-aware settings block and stores the mode without growing EEPROM.
+    kb_config.key_configs[2][13].gamepad_target = PCILABS_XINPUT_EEPROM_TAG | pcilabs_xinput_mode();
+#endif
     eeconfig_update_kb_datablock(&kb_config.config_raw);
+}
+
+static void load_key_config(analog_key_t *key, const uint8_t config_raw[EECONFIG_KEY_DATA_SIZE]) {
+#ifdef PCILABS_GD32_LUT_CALIBRATION
+    const switch_type_t detected_switch = key->switch_type;
+#endif
+    memcpy(key->config_raw, config_raw, EECONFIG_KEY_DATA_SIZE);
+#ifdef PCILABS_GD32_LUT_CALIBRATION
+    key->switch_type = detected_switch;
+#endif
 }
 
 void eeconfig_init_kb() {
     for (uint8_t row = 0; row < MATRIX_ROWS; row++) {
         for (uint8_t col = 0; col < MATRIX_COLS; col++) {
-            memcpy(keys[row][col].config_raw,
-                   key_config_default.config_raw,
-                   EECONFIG_KEY_DATA_SIZE);
+            load_key_config(&keys[row][col], key_config_default.config_raw);
         }
     }
+#ifdef XINPUT_ENABLE
+    pcilabs_xinput_load_mode(0);
+#endif
     dynamic_keymap_reset();
     dynamic_keymap_macro_reset();
+#ifdef RGB_MATRIX_CUSTOM_KB
+    pcilabs_reset_key_rgb_colors();
+#endif
     values_save();
 }
 
@@ -175,11 +204,20 @@ void values_load(void) {
         return;
     }
 
+#ifdef XINPUT_ENABLE
+    const uint8_t stored_mode = kb_config.key_configs[2][13].gamepad_target;
+    const bool has_xinput_data = (stored_mode & ~PCILABS_XINPUT_MODE_MASK) == PCILABS_XINPUT_EEPROM_TAG;
+    pcilabs_xinput_load_mode(has_xinput_data ? stored_mode : 0);
+#endif
+
     for (uint8_t row = 0; row < MATRIX_ROWS; row++) {
         for (uint8_t col = 0; col < MATRIX_COLS; col++) {
-            memcpy(keys[row][col].config_raw,
-                   kb_config.key_configs[row][col].config_raw,
-                   EECONFIG_KEY_DATA_SIZE);
+            load_key_config(&keys[row][col], kb_config.key_configs[row][col].config_raw);
+#ifdef XINPUT_ENABLE
+            if (!has_xinput_data || keys[row][col].gamepad_target > PCILABS_XINPUT_LAST_TARGET) {
+                keys[row][col].gamepad_target = 0;
+            }
+#endif
         }
     }
 }
@@ -188,8 +226,9 @@ void values_load(void) {
 // keyboard_post_init_kb
 // -----------------------------------------------------------------------------
 void keyboard_post_init_kb(void) {
-    // Initial offset measurement
+#ifndef PCILABS_GD32_LUT_CALIBRATION
     get_sensor_offsets();
+#endif
 
 #ifdef DEFERRED_EXEC_ENABLE
 #    ifdef DEBUG_ENABLE
@@ -197,13 +236,18 @@ void keyboard_post_init_kb(void) {
     debug_token = defer_exec(1000, debug_print_callback, NULL);
 #    endif
 
+#    ifndef PCILABS_GD32_LUT_CALIBRATION
     // Schedule first idle recalibration 3 seconds after startup
     // Then it repeats at the interval returned by idle_recalibrate_callback()
     idle_recalibrate_token = defer_exec(3000, idle_recalibrate_callback, NULL);
+#    endif
 #endif
 
     // Load user-stored values from EEPROM
     values_load();
+#ifdef RGB_MATRIX_CUSTOM_KB
+    pcilabs_load_key_rgb_colors();
+#endif
 
     // Call user-level post init if defined
     keyboard_post_init_user();

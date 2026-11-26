@@ -2,8 +2,8 @@ MCU_FAMILY = STM32
 MCU_SERIES = STM32F1xx
 BOARD = STM32_F103_STM32DUINO
 
-JOYSTICK_ENABLE = yes
-JOYSTICK_DRIVER = digital
+OPT_DEFS += -DXINPUT_ENABLE
+SRC += xinput_moon.c
 
 MCU_LDSCRIPT = GD32F303xC-dapboot
 BOOTLOADER = custom
@@ -27,4 +27,4 @@ CUSTOM_MATRIX = lite
 SRC += matrix.c
 
 # Add custom RGB matrix effects
-RGB_MATRIX_CUSTOM_KB = no
+RGB_MATRIX_CUSTOM_KB = yes
