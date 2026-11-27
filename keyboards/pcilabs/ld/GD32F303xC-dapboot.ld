@@ -19,8 +19,8 @@
  */
 MEMORY
 {
-    flash0  : org = 0x08000000 + 8k, len = 256k - 8k
-    flash1  : org = 0x08000000 + 8k, len = 256k - 8k
+    flash0  : org = 0x08000000 + 8k, len = 0x1D000
+    flash1  : org = 0x08000000 + 8k, len = 0x1D000
     flash2  : org = 0x00000000, len = 0
     flash3  : org = 0x00000000, len = 0
     flash4  : org = 0x00000000, len = 0

@@ -20,3 +20,7 @@ CFLAGS += -fplan9-extensions
 CUSTOM_MATRIX = lite
 SRC += matrix.c
 
+
+OPT_DEFS += -DXINPUT_ENABLE -DSHARED_EP_ENABLE -DKEYBOARD_SHARED_EP
+SRC += pcilabs_common/xinput_compact.c
+RGB_MATRIX_CUSTOM_KB = yes

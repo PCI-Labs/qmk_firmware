@@ -451,7 +451,7 @@ const USB_Descriptor_Device_t PROGMEM DeviceDescriptor = {
     .ReleaseNumber              = DEVICE_VER,
     .ManufacturerStrIndex       = 0x01,
     .ProductStrIndex            = 0x02,
-#if defined(SERIAL_NUMBER)
+#if defined(SERIAL_NUMBER) || defined(USB_SERIAL_NUMBER_DYNAMIC)
     .SerialNumStrIndex          = 0x03,
 #else
     .SerialNumStrIndex          = 0x00,
@@ -1093,7 +1093,9 @@ const USB_Descriptor_String_t PROGMEM ProductString = {
     .UnicodeString              = USBSTR(PRODUCT)
 };
 
-#if defined(SERIAL_NUMBER)
+#if defined(USB_SERIAL_NUMBER_DYNAMIC)
+extern const uint16_t *get_dynamic_usb_serial_descriptor(void);
+#elif defined(SERIAL_NUMBER)
 const USB_Descriptor_String_t PROGMEM SerialNumberString = {
     .Header = {
         .Size                   = sizeof(USBSTR(SERIAL_NUMBER)),
@@ -1202,7 +1204,12 @@ uint16_t get_usb_descriptor(const uint16_t wValue, const uint16_t wIndex, const 
                     Size    = pgm_read_byte(&xinput_os_string.Header.Size);
                     break;
 #endif
-#if defined(SERIAL_NUMBER)
+#if defined(USB_SERIAL_NUMBER_DYNAMIC)
+                case 0x03:
+                    Address = get_dynamic_usb_serial_descriptor();
+                    Size    = pgm_read_byte(Address);
+                    break;
+#elif defined(SERIAL_NUMBER)
                 case 0x03:
                     Address = &SerialNumberString;
                     Size    = pgm_read_byte(&SerialNumberString.Header.Size);

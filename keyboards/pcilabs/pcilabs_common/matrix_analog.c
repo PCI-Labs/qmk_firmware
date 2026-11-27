@@ -16,6 +16,12 @@ SPDX-License-Identifier: GPL-2.0-or-later
 #include <hal.h>
 #include "gpio.h"
 #include "sma.h"
+#ifdef XINPUT_ENABLE
+#include "xinput_moon.h"
+#endif
+#ifdef PCILABS_LAYERED_LIGHTING
+#include "moon_lighting.h"
+#endif
 
 #if MUXES == 0
 pin_t matrix_pins[MATRIX_ROWS][MATRIX_COLS] = DIRECT_PINS;
@@ -43,16 +49,25 @@ matrix_row_t previous_matrix[MATRIX_ROWS];
 
 #if MUXES == 0
 bool matrix_scan_custom(matrix_row_t current_matrix[]) {
-    memcpy(previous_matrix, current_matrix, sizeof(previous_matrix));
+    matrix_row_t before[MATRIX_ROWS];
+    memcpy(before, current_matrix, sizeof(before));
     for (uint8_t current_row = 0; current_row < MATRIX_ROWS; current_row++) {
         for (uint8_t current_col = 0; current_col < MATRIX_COLS; current_col++) {
             analog_key_t *key = &keys[current_row][current_col];
             key->raw = analogReadPin(matrix_pins[current_row][current_col]);
             SMA_filter(key);
             key->value = (*key->lut)[key->offset + key->raw];
-            matrix_read_mode_array[key->mode](&current_matrix[current_row], current_col, key);
+            matrix_read_mode_array[key->mode](&previous_matrix[current_row], current_col, key);
+#ifdef PCILABS_LAYERED_LIGHTING
+            pcilabs_lighting_track_key(current_row, current_col, (previous_matrix[current_row] >> current_col) & 1, key->value);
+#endif
         }
     }
-    return memcmp(previous_matrix, current_matrix, sizeof(previous_matrix)) != 0;
+#ifdef XINPUT_ENABLE
+    pcilabs_xinput_update(previous_matrix, current_matrix);
+#else
+    memcpy(current_matrix, previous_matrix, sizeof(previous_matrix));
+#endif
+    return memcmp(before, current_matrix, sizeof(before)) != 0;
 }
 #endif

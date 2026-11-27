@@ -2,6 +2,7 @@
 #include <string.h>
 #include "gd32_calibration.h"
 #include "pcilabs_common/analogkeys.h"
+#include "pcilabs_common/profiles.h"
 #include "pcilabs_common/xinput_moon.h"
 #include "timer.h"
 #include "usb_main.h"
@@ -103,7 +104,7 @@ void pcilabs_xinput_update(const matrix_row_t *physical, matrix_row_t *keyboard)
         for (uint8_t col = 0; col < MATRIX_COLS; ++col) {
             const analog_key_t *key = &keys[row][col];
             const uint8_t target = key->gamepad_target;
-            if (target == XINPUT_UNASSIGNED) continue;
+            if (target == XINPUT_UNASSIGNED || pcilabs_profile_shortcut_active(row, col)) continue;
 
             const matrix_row_t bit = (matrix_row_t)1 << col;
             if (!keep_typing) keyboard[row] &= ~bit;

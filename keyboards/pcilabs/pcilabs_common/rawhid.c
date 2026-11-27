@@ -1,4 +1,5 @@
 #include "rawhid.h"
+#include "profiles.h"
 #ifdef XINPUT_ENABLE
 #    include "xinput_moon.h"
 #endif
@@ -18,11 +19,15 @@
 #    include "moon_lighting.h"
 #endif
 
+#include "device_protocol.inc"
+
 #ifdef PCILABS_TRAVEL_TELEMETRY
+#if MATRIX_ROWS != 1
 #    include "multiplexer/multiplexer.h"
+#endif
 
 enum { TRAVEL_VERSION = 1, TRAVEL_HEADER_SIZE = 4, TRAVEL_REPORT_SIZE = 32 };
-_Static_assert(TRAVEL_HEADER_SIZE + MATRIX_COLS * sizeof(uint16_t) == TRAVEL_REPORT_SIZE, "Travel report must fit one matrix row");
+_Static_assert(TRAVEL_HEADER_SIZE + MATRIX_COLS * sizeof(uint16_t) <= TRAVEL_REPORT_SIZE, "Travel report must fit one matrix row");
 
 static uint16_t travel_snapshot[MATRIX_ROWS][MATRIX_COLS];
 static uint8_t travel_sequence;
@@ -36,6 +41,9 @@ static void raw_hid_send_key_travel(const uint8_t *request, uint8_t length) {
     if (row == 0) {
         // Unsensed matrix positions remain 0xFFFF in the snapshot.
         memset(travel_snapshot, 0xFF, sizeof(travel_snapshot));
+#if MATRIX_ROWS == 1
+        for (uint8_t col = 0; col < MATRIX_COLS; col++) travel_snapshot[0][col] = keys[0][col].value;
+#else
         for (uint8_t mux = 0; mux < MUXES; ++mux) {
             for (uint8_t channel = 0; channel < MUX_CHANNELS; ++channel) {
                 const mux_t position = mux_index[mux][channel];
@@ -43,6 +51,7 @@ static void raw_hid_send_key_travel(const uint8_t *request, uint8_t length) {
                 travel_snapshot[position.row][position.col] = keys[position.row][position.col].value;
             }
         }
+#endif
         travel_sequence = sequence;
         travel_snapshot_valid = true;
     } else if (!travel_snapshot_valid || sequence != travel_sequence) {
@@ -75,6 +84,7 @@ static uint32_t pcilabs_per_key_rgb_save_callback(uint32_t trigger_time, void *c
 #endif
 
 static void pcilabs_schedule_key_rgb_save(void) {
+    if (pcilabs_profiles_enabled()) return;
 #ifdef DEFERRED_EXEC_ENABLE
     if (per_key_rgb_save_scheduled && extend_deferred_exec(per_key_rgb_save_token, 500)) return;
 
@@ -112,8 +122,8 @@ void raw_hid_send_key_rebinds(void){
     for (uint8_t layer = 0; layer < DYNAMIC_KEYMAP_LAYER_COUNT; layer++){
         for (uint8_t row = 0; row < MATRIX_ROWS; row++) {
             for (uint8_t col = 0; col < MATRIX_COLS; col++) {
-                uint8_t keycode = dynamic_keymap_get_keycode(layer, row, col); // TODO: make it 16 bit when software will be ready
-                // uint16_t keycode = dynamic_keymap_get_keycode(layer, row, col);
+                uint8_t keycode = pcilabs_profile_get_keycode(layer, row, col); // TODO: make it 16 bit when software will be ready
+                // uint16_t keycode = pcilabs_profile_get_keycode(layer, row, col);
                 // uint8_t keycode_low  = keycode & 255;
                 // uint8_t keycode_high = keycode >> 8;
                 if(data_idx + 4 >= 31) {
@@ -184,9 +194,51 @@ void raw_hid_send_all_key_configs(void) {
     }
 }
 
+#ifdef PCILABS_SAIKOU_IDENTITY
+#include "saikou_identity.h"
+#endif
+
+#ifdef PCILABS_DAPBOOT_UPDATE
+bool gd32_dapboot_update_receive(const uint8_t *data, uint8_t length);
+#endif
+
 void raw_hid_receive(uint8_t *data, uint8_t length) {
     if (!length) return;
+#ifdef PCILABS_SAIKOU_IDENTITY
+    if (saikou_identity_receive(data, length)) return;
+#endif
+#ifdef PCILABS_DAPBOOT_UPDATE
+    if (gd32_dapboot_update_receive(data, length)) return;
+#endif
+    if (data[0] == DEVICE_HELLO || data[0] == DEVICE_SNAPSHOT) {
+        device_protocol_receive(data, length);
+        return;
+    }
+    if (data[0] == PCILABS_PROFILE_REPORT) {
+        pcilabs_profiles_receive(data, length);
+        return;
+    }
     report_id_t report_id = data[0];
+    if (!pcilabs_profiles_accept_settings()) {
+        switch (report_id) {
+            case RECIEVE_RGB_SETTINGS:
+            case RECIEVE_KEY_CONFIG:
+            case RECIEVE_KEY_REBIND:
+            case SWITCH_RGB_MODE:
+            case RECEIVE_PER_KEY_RGB:
+#ifdef XINPUT_ENABLE
+            case RECEIVE_XINPUT_MODE:
+            case RECEIVE_XINPUT_MAPPING:
+#endif
+#ifdef PCILABS_LAYERED_LIGHTING
+            case RECEIVE_LIGHTING_STACK:
+            case RECEIVE_LIGHTING_PALETTE:
+#endif
+                return;
+            default:
+                break;
+        }
+    }
     switch (report_id) {
         case SEND_KEYBOARD_DATA:;
             break;
@@ -242,7 +294,7 @@ void raw_hid_receive(uint8_t *data, uint8_t length) {
             break;
 #endif
         case RECIEVE_KEY_CONFIG:;
-            if (length < 13 || data[1] >= MATRIX_ROWS) break;
+            if (length < 13 || data[1] >= MATRIX_ROWS || data[4] > KS_20 || data[5] > dynamic_keystroke || data[7] > 3) break;
             /* new report structure:
                 id, row_num, row_low, row_high, switch_type, mode,
                 actuation_point_low, actuation_point_high, press_sensitivity,
@@ -251,7 +303,7 @@ void raw_hid_receive(uint8_t *data, uint8_t length) {
             uint8_t      row         = data[1];
             uint16_t     row_val     = (uint16_t)data[2] | (uint16_t)data[3] << 8;
             key_config_t new_config  = {
-               // .switch_type         = data[4],
+                .switch_type         = data[4],
                 .mode                = data[5],
                 .actuation_point     = (uint16_t)data[6] | (uint16_t)data[7] << 8,
                 .press_sensitivity   = data[8],
@@ -282,19 +334,22 @@ void raw_hid_receive(uint8_t *data, uint8_t length) {
         case RECIEVE_KEY_REBIND:;
             /* new rebind structure: id, [layer, row, col, keycode], ..., 69 {finish marker} */
             // /* new rebind structure: id, [layer, row, col, keycode_low, keycode_high], ..., 69 {finish marker} */
-            for (int i = 1; i < length && data[i] != 69; i+=5) {
+            for (uint8_t i = 1; i + 4 < length && data[i] != 69; i += 5) {
                 uint8_t  layer   = data[i];
                 uint8_t  row     = data[i + 1];
                 uint8_t  col     = data[i + 2];
                 //uint16_t keycode = data[i + 3];
                 uint16_t keycode = (uint16_t)data[i + 3] | (uint16_t)data[i + 4] << 8;
-                dynamic_keymap_set_keycode(layer, row, col, keycode);
+                if (layer < DYNAMIC_KEYMAP_LAYER_COUNT && row < MATRIX_ROWS && col < MATRIX_COLS) {
+                    pcilabs_profile_set_keycode(layer, row, col, keycode);
+                }
             }
             break;
         case BOOTLOADER_JUMP:;
             bootloader_jump();
             break;
         case EEPROM_RESET:;
+            if (!pcilabs_profiles_reset()) break;
             eeconfig_init();
             reset_keyboard();
             break;

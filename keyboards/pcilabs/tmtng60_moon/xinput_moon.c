@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include <string.h>
 #include "pcilabs_common/analogkeys.h"
+#include "pcilabs_common/profiles.h"
 #include "pcilabs_common/xinput_moon.h"
 #include "timer.h"
 #include "usb_main.h"
@@ -26,7 +27,11 @@ enum {
     XINPUT_SAVE_DELAY_MS = 200
 };
 
+#if MATRIX_ROWS == 1
+static const uint8_t key_row_starts[] = {0, MATRIX_COLS};
+#else
 static const uint8_t key_row_starts[] = {0, 14, 28, 41, 53, 65};
+#endif
 _Static_assert(sizeof(key_row_starts) == MATRIX_ROWS + 1, "XInput key IDs do not match the matrix");
 
 static uint8_t xinput_mode;
@@ -102,7 +107,7 @@ void pcilabs_xinput_update(const matrix_row_t *physical, matrix_row_t *keyboard)
         for (uint8_t col = 0; col < MATRIX_COLS; ++col) {
             const analog_key_t *key = &keys[row][col];
             const uint8_t target = key->gamepad_target;
-            if (target == XINPUT_UNASSIGNED) continue;
+            if (target == XINPUT_UNASSIGNED || pcilabs_profile_shortcut_active(row, col)) continue;
 
             const matrix_row_t bit = (matrix_row_t)1 << col;
             if (!keep_typing) keyboard[row] &= ~bit;

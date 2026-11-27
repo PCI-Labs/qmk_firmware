@@ -15,6 +15,47 @@ make pcilabs/tmtng60_moon:default
 
 При первом запуске новая прошивка копирует журналы EEPROM и RGB в страницы `0x0803F800` и `0x0803F000`. Страница `0x0803E800` хранит отметку о завершении переноса. Сборка резервирует старые страницы для миграции и отката. При откате старая прошивка читает те настройки, которые были сохранены до перехода на GD32.
 
+## Saikou Restore
+
+Удерживайте физические левый Ctrl и Esc при подключении USB от выключенной платы. Оба датчика читаются с выхода первого мультиплексора на PA4. Адрес Ctrl — 3, адрес Esc — 14. Загрузчик проверяет их до запуска QMK. Вход из конфигуратора продолжает работать.
+
+В QMK MSYS выполните команды из корня репозитория QMK:
+
+```sh
+make -C /c/Users/timass/dapboot/src TARGET=TMTNG60_GD32 clean
+make -C /c/Users/timass/dapboot/src TARGET=TMTNG60_GD32
+make pcilabs/tmtng60_gd32:default DAPBOOT_UPDATE_BIN=/c/Users/timass/dapboot/src/dapboot-saikou-restore.bin
+make pcilabs/tmtng60_gd32:default
+```
+
+1. Войдите в текущий DFU из конфигуратора. Выполните `dfu-util -l` и сохраните серийник выбранной платы как `OLD_SERIAL`. Если он начинается с `SAIKOU`, оставьте для `BOARD_UID` только последние 24 шестнадцатеричных символа. Старый DapBoot показывает эти 24 символа без префикса.
+2. Сделайте резервную копию приложения. Старый DFU может отдавать ещё и две страницы прежних настроек. Сохраните файл целиком и для восстановления выделите первые 116 КиБ.
+
+```sh
+OLD_SERIAL='серийный_номер_из_dfu-util'
+BOARD_UID="${OLD_SERIAL#SAIKOU}"
+dfu-util -d 1209:db42 -S "$OLD_SERIAL" -a 0 -U tmtng60-backup-dfu.bin
+python3 -c 'from pathlib import Path; data=Path("tmtng60-backup-dfu.bin").read_bytes(); assert len(data)>=0x1d000; Path("tmtng60-backup-qmk.bin").write_bytes(data[:0x1d000])'
+dfu-util -d 1209:db42 -S "$OLD_SERIAL" -a 0 -D pcilabs_tmtng60_gd32_default_dapboot_update.bin
+```
+
+3. Когда сервисная QMK запустится, запустите утилиту с Python и HIDAPI. Проверьте номер в списке, передайте ожидаемый UID и введите `Saikou Restore` для подтверждения. Держите питание подключённым до завершения.
+
+```sh
+TOOL=keyboards/pcilabs/pcilabs_common/dapboot/util/dapboot_update.py
+python3 "$TOOL" --list
+python3 "$TOOL" --device 1 --expect-uid "$BOARD_UID"
+python3 "$TOOL" --device 1 --expect-uid "$BOARD_UID" --install
+```
+
+4. После записи проверьте `dfu-util -l`. Новый DFU показывает `ver=0114` и серийный номер `SAIKOU` с тем же UID. Загрузите обычную QMK с динамическим USB-серийником.
+
+```sh
+dfu-util -d 1209:db42 -S "SAIKOU$BOARD_UID" -a 0 -D pcilabs_tmtng60_gd32_default.bin
+```
+
+Обычный DFU принимает только образы приложения. Сам `dapboot-saikou-restore.bin` устанавливает сервисная QMK. При обрыве питания во время записи первых 8 КиБ может потребоваться заводской режим BOOT0 и UART USART0 на PA9/PA10. Для 3v2 используйте её отдельную [инструкцию](../tmtng3v2_moon/readme.md).
+
 ## Сравнение на плате
 
 - Сверьте карту всех 61 датчика в телеметрии, ход клавиш в покое и при полном нажатии, Rapid Trigger с минимальными порогами, HID/NKRO, XInput и подсветку.

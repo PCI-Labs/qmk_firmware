@@ -6,13 +6,14 @@ enum {
     MOON_FLASH_MAGIC = 0xA5,
     MOON_FLASH_LEGACY = 1,
     MOON_FLASH_POSITIONAL_RGB = 2,
-    MOON_FLASH_VERSION = 3,
+    MOON_FLASH_PRE_LAYER_SPEED = 3,
+    MOON_FLASH_VERSION = 4,
     MOON_FLASH_LEGACY_RECORD_SIZE = 200,
     MOON_FLASH_HEADER_SIZE = 4,
-    MOON_FLASH_RECORD_SIZE = 280
+    MOON_FLASH_PRE_LAYER_SPEED_RECORD_SIZE = 280,
+    MOON_FLASH_RECORD_SIZE = 304
 };
 
-_Static_assert(RGB_MATRIX_LED_COUNT == PCILABS_PER_KEY_RGB_LED_COUNT, "Unexpected Moon LED count");
 _Static_assert(sizeof(moon_lighting_config_t) + MOON_FLASH_HEADER_SIZE <= MOON_FLASH_RECORD_SIZE, "Lighting settings do not fit the record");
 
 static moon_lighting_config_t lighting_config;
@@ -30,7 +31,7 @@ static bool pcilabs_lighting_storage_sector(flash_sector_t *sector, uint32_t *of
             *sector = current - 1;
             *offset = flashGetSectorOffset(flash, *sector);
             *size = flashGetSectorSize(flash, *sector);
-            return *size >= MOON_FLASH_RECORD_SIZE;
+            return *offset >= 0x20000U && *size >= MOON_FLASH_RECORD_SIZE;
         }
     }
     return false;
@@ -59,7 +60,7 @@ static uint16_t pcilabs_lighting_crc16(const uint8_t *data, size_t length) {
 }
 
 bool pcilabs_set_key_rgb_color(uint8_t key, uint8_t red, uint8_t green, uint8_t blue) {
-    if (key >= RGB_MATRIX_LED_COUNT) return false;
+    if (key >= MOON_PALETTE_COUNT) return false;
     const moon_key_color_t color = {.rgb = {.r = red, .g = green, .b = blue}, .present = red || green || blue};
     if (!memcmp(&lighting_config.palette[key], &color, sizeof(color))) return false;
     lighting_config.palette[key] = color;
@@ -112,21 +113,39 @@ void pcilabs_load_key_rgb_colors(void) {
     if (!pcilabs_lighting_storage_sector(&sector, &offset, &size)) return;
 
     const uint8_t *storage = (const uint8_t *)flashGetOffsetAddress((BaseFlash *)&EFLD1, offset);
-    uint8_t version = 0;
+    bool found = false;
     for (uint32_t slot = 0; slot + MOON_FLASH_RECORD_SIZE <= size; slot += MOON_FLASH_RECORD_SIZE) {
         const uint8_t *record = &storage[slot];
-        if (record[0] != MOON_FLASH_MAGIC ||
-            (record[1] != MOON_FLASH_POSITIONAL_RGB && record[1] != MOON_FLASH_VERSION)) continue;
+        if (record[0] != MOON_FLASH_MAGIC || record[1] != MOON_FLASH_VERSION) continue;
         const uint8_t *payload = &record[MOON_FLASH_HEADER_SIZE];
-        const uint16_t checksum = (uint16_t)record[2] | (uint16_t)record[3] << 8;
+        const uint16_t checksum = record[2] | (uint16_t)record[3] << 8;
         if (checksum != pcilabs_lighting_crc16(payload, sizeof(lighting_config))) continue;
         memcpy(&lighting_config, payload, sizeof(lighting_config));
+        found = true;
+    }
+    if (found || MATRIX_ROWS == 1) return;
+
+    uint8_t version = 0;
+    const size_t prefix = offsetof(moon_lighting_config_t, layers);
+    for (uint32_t slot = 0; slot + MOON_FLASH_PRE_LAYER_SPEED_RECORD_SIZE <= size; slot += MOON_FLASH_PRE_LAYER_SPEED_RECORD_SIZE) {
+        const uint8_t *record = &storage[slot];
+        if (record[0] != MOON_FLASH_MAGIC ||
+            (record[1] != MOON_FLASH_POSITIONAL_RGB && record[1] != MOON_FLASH_PRE_LAYER_SPEED)) continue;
+        const uint8_t *payload = &record[MOON_FLASH_HEADER_SIZE];
+        const uint16_t checksum = record[2] | (uint16_t)record[3] << 8;
+        if (checksum != pcilabs_lighting_crc16(payload, prefix + 2 * MOON_LIGHTING_LAYER_LIMIT)) continue;
+        memcpy(&lighting_config, payload, prefix);
+        for (uint8_t i = 0; i < MOON_LIGHTING_LAYER_LIMIT; ++i) {
+            lighting_config.layers[i] = (moon_lighting_layer_t){
+                .effect = payload[prefix + 2 * i], .strength = payload[prefix + 2 * i + 1],
+                .speed = rgb_matrix_get_speed()
+            };
+        }
         version = record[1];
     }
     if (version == MOON_FLASH_POSITIONAL_RGB) {
-        // Version 2 stored initializer values in R, G, B order even on GRB builds.
         lighting_config.color = pcilabs_rgb_from_bytes((const uint8_t *)&lighting_config.color);
-        for (uint8_t key = 0; key < RGB_MATRIX_LED_COUNT; ++key) {
+        for (uint8_t key = 0; key < MOON_PALETTE_COUNT; ++key) {
             RGB *color = &lighting_config.palette[key].rgb;
             *color = pcilabs_rgb_from_bytes((const uint8_t *)color);
         }
@@ -137,8 +156,8 @@ void pcilabs_load_key_rgb_colors(void) {
         const uint8_t *record = &storage[slot];
         const uint8_t *palette = &record[3];
         if (record[0] != MOON_FLASH_MAGIC || record[1] != MOON_FLASH_LEGACY ||
-            record[2] != pcilabs_lighting_crc8(palette, RGB_MATRIX_LED_COUNT * 3)) continue;
-        for (uint8_t key = 0; key < RGB_MATRIX_LED_COUNT; ++key) {
+            record[2] != pcilabs_lighting_crc8(palette, MOON_PALETTE_COUNT * 3)) continue;
+        for (uint8_t key = 0; key < MOON_PALETTE_COUNT; ++key) {
             pcilabs_set_key_rgb_color(key, palette[3 * key], palette[3 * key + 1], palette[3 * key + 2]);
         }
     }

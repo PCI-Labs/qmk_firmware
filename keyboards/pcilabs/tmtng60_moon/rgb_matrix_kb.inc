@@ -7,6 +7,7 @@ RGB_MATRIX_EFFECT(lighting_stack)
 #ifdef RGB_MATRIX_CUSTOM_EFFECT_IMPLS
 #include QMK_KEYBOARD_H
 #include "moon_lighting.h"
+#include "pcilabs_common/profiles.h"
 #include "pcilabs_common/rawhid.h"
 #include "host.h"
 
@@ -17,9 +18,14 @@ _Static_assert(RGB_MATRIX_BREATHING == 5 && RGB_MATRIX_TYPING_HEATMAP == 31 &&
 typedef struct {
     uint8_t effect;
     uint8_t strength;
+    uint8_t speed;
+    uint8_t hue;
+    uint8_t saturation;
 } moon_lighting_layer_t;
 
 enum {
+    MOON_PALETTE_COUNT = MATRIX_ROWS == 1 ? MATRIX_COLS : RGB_MATRIX_LED_COUNT,
+    MOON_LAYER_COLOR = 128,
     MOON_CAPS_WHEN_OFF = 1,
     MOON_RT_VISUALIZER = 2,
     MOON_RGB_ENABLE = 4,
@@ -39,7 +45,7 @@ typedef struct {
 } moon_key_color_t;
 
 typedef struct {
-    moon_key_color_t palette[RGB_MATRIX_LED_COUNT];
+    moon_key_color_t palette[MOON_PALETTE_COUNT];
     RGB color;
     uint8_t hue;
     uint8_t saturation;
@@ -55,13 +61,18 @@ static RGB pcilabs_rgb_from_bytes(const uint8_t *channels) {
 
 #include "moon_lighting_storage.inc"
 
-static moon_key_color_t staged_palette[RGB_MATRIX_LED_COUNT];
+static moon_key_color_t staged_palette[MOON_PALETTE_COUNT];
 static uint8_t staged_transaction;
 static uint8_t staged_count;
+#include "pcilabs_common/profile_lighting.inc"
 static uint8_t key_state[MATRIX_ROWS][MATRIX_COLS];
 static bool caps_drawn_off;
 
+#if MATRIX_ROWS == 1
+static const uint8_t row_starts[] = {0, MATRIX_COLS};
+#else
 static const uint8_t row_starts[] = {0, 14, 28, 41, 53, RGB_MATRIX_LED_COUNT};
+#endif
 
 void pcilabs_lighting_track_key(uint8_t row, uint8_t col, bool active, uint16_t travel) {
     uint8_t *state = &key_state[row][col];
@@ -74,11 +85,23 @@ void pcilabs_lighting_track_key(uint8_t row, uint8_t col, bool active, uint16_t 
     }
 }
 
+// The neighbouring LEDs have their own palette slots even though the matrix
+// has only one Hall sensor for the physical Space key.
+static bool pcilabs_space_neighbour_led(uint8_t led) {
+    return led >= MOON_SPACE_FIRST_LED && led <= MOON_SPACE_LAST_LED && led != MOON_SPACE_KEY_ID;
+}
+
 static void pcilabs_lighting_led_position(uint8_t led, uint8_t *row, uint8_t *col) {
     *row = 0;
+#if MATRIX_ROWS == 1
+    for (*col = 0; *col < MATRIX_COLS; ++*col) {
+        if (g_led_config.matrix_co[0][*col] == led) return;
+    }
+#else
     while (led >= row_starts[*row + 1]) ++*row;
     *col = (*row & 1) ? row_starts[*row + 1] - led - 1 : led - row_starts[*row];
     if (led >= MOON_SPACE_FIRST_LED && led <= MOON_SPACE_LAST_LED) *col = MOON_SPACE_KEY_ID - row_starts[4];
+#endif
 }
 
 void pcilabs_lighting_stage_palette(const uint8_t *report, uint8_t length) {
@@ -87,7 +110,7 @@ void pcilabs_lighting_stage_palette(const uint8_t *report, uint8_t length) {
     const uint8_t start = report[3];
     const uint8_t count = report[4];
     if (!transaction || !count || count > 6 || count > (length - 5) / 4 ||
-        start >= RGB_MATRIX_LED_COUNT || count > RGB_MATRIX_LED_COUNT - start) return;
+        start >= MOON_PALETTE_COUNT || count > MOON_PALETTE_COUNT - start) return;
 
     if (!start) {
         staged_transaction = transaction;
@@ -120,20 +143,20 @@ bool pcilabs_lighting_apply(const uint8_t *report, uint8_t length) {
 
     if (length < 12 || flags & ~(MOON_CAPS_WHEN_OFF | MOON_RT_VISUALIZER)) return false;
     const uint8_t count = report[11];
-    if (count > MOON_LIGHTING_LAYER_LIMIT || count > (length - 12) / 2) return false;
+    if (count > MOON_LIGHTING_LAYER_LIMIT || count > (length - 12) / 5) return false;
     moon_lighting_layer_t layers[MOON_LIGHTING_LAYER_LIMIT] = {0};
     for (uint8_t i = 0; i < count; ++i) {
-        const uint8_t effect = report[12 + 2 * i];
+        const uint8_t effect = report[12 + 5 * i] & ~MOON_LAYER_COLOR;
         if (!pcilabs_valid_lighting_effect(effect)) return false;
         for (uint8_t j = 0; j < i; ++j) {
-            if (layers[j].effect == effect) return false;
+            if ((layers[j].effect & ~MOON_LAYER_COLOR) == effect) return false;
         }
-        layers[i] = (moon_lighting_layer_t){effect, report[13 + 2 * i]};
+        memcpy(&layers[i], &report[12 + 5 * i], sizeof(layers[i]));
     }
 
     bool changed = false;
     if (transaction) {
-        if (staged_transaction != transaction || staged_count != RGB_MATRIX_LED_COUNT) return false;
+        if (staged_transaction != transaction || staged_count != MOON_PALETTE_COUNT) return false;
         changed = memcmp(lighting_config.palette, staged_palette, sizeof(staged_palette)) != 0;
         memcpy(lighting_config.palette, staged_palette, sizeof(staged_palette));
         staged_transaction = 0;
@@ -157,13 +180,47 @@ bool pcilabs_lighting_apply(const uint8_t *report, uint8_t length) {
     return changed;
 }
 
+void pcilabs_lighting_snapshot(uint8_t *out) {
+    const HSV hsv = {rgb_matrix_get_hue(), rgb_matrix_get_sat(), UINT8_MAX};
+    const bool stack = rgb_matrix_get_mode() == RGB_MATRIX_CUSTOM_lighting_stack;
+    const RGB color = stack && lighting_config.color_set ? lighting_config.color : hsv_to_rgb(hsv);
+    memset(out, 0, 32);
+    out[0] = 14;
+    out[1] = MOON_LIGHTING_VERSION;
+    out[3] = lighting_config.flags;
+    out[4] = color.r;
+    out[5] = color.g;
+    out[6] = color.b;
+    out[7] = hsv.h;
+    out[8] = hsv.s;
+    out[9] = rgb_matrix_get_val();
+    out[10] = rgb_matrix_get_speed();
+    if (stack) {
+        out[11] = lighting_config.layer_count;
+        memcpy(out + 12, lighting_config.layers, sizeof(lighting_config.layers));
+    } else if (pcilabs_valid_lighting_effect(rgb_matrix_get_mode())) {
+        out[11] = 1;
+        out[12] = rgb_matrix_get_mode();
+        out[13] = UINT8_MAX;
+        out[14] = rgb_matrix_get_speed();
+    }
+    out += 32;
+    for (uint8_t led = 0; led < MOON_PALETTE_COUNT; led++) {
+        const moon_key_color_t *entry = &lighting_config.palette[led];
+        *out++ = entry->present;
+        *out++ = entry->rgb.r;
+        *out++ = entry->rgb.g;
+        *out++ = entry->rgb.b;
+    }
+}
+
 static bool pcilabs_lighting_draw_caps(bool rgb_on, bool allow_when_off) {
     const bool always_on = lighting_config.flags & MOON_CAPS_WHEN_OFF;
     const uint8_t brightness = rgb_on ? rgb_matrix_get_val() : 0;
     const bool white = host_keyboard_led_state().caps_lock && (brightness || (allow_when_off && always_on));
     const uint8_t level = white ? (brightness ? brightness : RGB_MATRIX_MAXIMUM_BRIGHTNESS / 4) : 0;
     if (white || !rgb_on) {
-        rgb_matrix_set_color(g_led_config.matrix_co[2][0], level, level, level);
+        rgb_matrix_set_color(g_led_config.matrix_co[MATRIX_ROWS == 1 ? 0 : 2][0], level, level, level);
     }
     const bool changed = white != caps_drawn_off;
     caps_drawn_off = !rgb_on && white;
@@ -183,9 +240,8 @@ static uint8_t render_slice;
 static uint8_t compose_slice;
 static bool frame_rt;
 static RGB frame_color;
-static moon_key_color_t frame_palette[RGB_MATRIX_LED_COUNT];
+static moon_key_color_t frame_palette[MOON_PALETTE_COUNT];
 static HSV frame_hsv;
-static uint8_t frame_speed;
 
 static uint8_t heatmap_buffer[MATRIX_ROWS][MATRIX_COLS];
 static uint8_t rain_buffer[MATRIX_ROWS][MATRIX_COLS];
@@ -194,7 +250,7 @@ static bool pcilabs_lighting_has_heatmap(void) {
     if (rgb_matrix_config.mode == RGB_MATRIX_TYPING_HEATMAP) return true;
     if (rgb_matrix_config.mode != RGB_MATRIX_CUSTOM_lighting_stack) return false;
     for (uint8_t i = 0; i < lighting_config.layer_count; ++i) {
-        if (lighting_config.layers[i].effect == RGB_MATRIX_TYPING_HEATMAP) return true;
+        if ((lighting_config.layers[i].effect & ~MOON_LAYER_COLOR) == RGB_MATRIX_TYPING_HEATMAP) return true;
     }
     return false;
 }
@@ -219,7 +275,7 @@ static void pcilabs_lighting_begin_frame(uint8_t mode, bool init) {
         memcpy(layers, lighting_config.layers, sizeof(layers));
     } else if (pcilabs_valid_lighting_effect(mode)) {
         frame_count = 1;
-        layers[0] = (moon_lighting_layer_t){mode, UINT8_MAX};
+        layers[0] = (moon_lighting_layer_t){.effect = mode, .strength = UINT8_MAX, .speed = rgb_matrix_config.speed};
     }
     for (uint8_t i = 0; i < MOON_LIGHTING_LAYER_LIMIT; ++i) {
         if (init || frame_layers[i].settings.effect != layers[i].effect) {
@@ -233,7 +289,6 @@ static void pcilabs_lighting_begin_frame(uint8_t mode, bool init) {
     compose_slice = 0;
     frame_rt = (lighting_config.flags & MOON_RT_VISUALIZER) || mode == RGB_MATRIX_CUSTOM_analog_visualizer;
     frame_hsv = rgb_matrix_config.hsv;
-    frame_speed = rgb_matrix_config.speed;
     memcpy(frame_palette, lighting_config.palette, sizeof(frame_palette));
     frame_color = hsv_to_rgb((HSV){frame_hsv.h, frame_hsv.s, UINT8_MAX});
     if (mode == RGB_MATRIX_CUSTOM_lighting_stack && lighting_config.color_set &&
@@ -244,12 +299,17 @@ static void pcilabs_lighting_begin_frame(uint8_t mode, bool init) {
 
 static void pcilabs_lighting_render_layer(led_flags_t flags) {
     moon_lighting_frame_layer_t *layer = &frame_layers[render_layer];
-    const uint8_t effect = layer->settings.effect;
+    const uint8_t effect = layer->settings.effect & ~MOON_LAYER_COLOR;
     const bool brightness_effect = pcilabs_lighting_brightness_effect(effect);
     const HSV saved_hsv = rgb_matrix_config.hsv;
     const uint8_t saved_speed = rgb_matrix_config.speed;
-    rgb_matrix_config.hsv = (HSV){frame_hsv.h, brightness_effect ? 0 : frame_hsv.s, UINT8_MAX};
-    rgb_matrix_config.speed = frame_speed;
+    const bool custom_color = layer->settings.effect & MOON_LAYER_COLOR;
+    rgb_matrix_config.hsv = (HSV){
+        custom_color ? layer->settings.hue : frame_hsv.h,
+        brightness_effect ? 0 : (custom_color ? layer->settings.saturation : frame_hsv.s),
+        UINT8_MAX
+    };
+    rgb_matrix_config.speed = layer->settings.speed;
     rgb_matrix_effect_buffer = layer->pixels;
 
     uint8_t *native_buffer = NULL;
@@ -290,19 +350,20 @@ static bool pcilabs_lighting_render(uint8_t mode, effect_params_t *params) {
         uint8_t row, col;
         pcilabs_lighting_led_position(led, &row, &col);
         const uint8_t key = row_starts[row] + col;
-        const moon_key_color_t *entry = &frame_palette[key];
-        RGB pixel = entry->present ? entry->rgb : frame_color;
+        const bool space_neighbour = pcilabs_space_neighbour_led(led);
+        const uint8_t palette_key = space_neighbour ? led : key;
+        RGB pixel = palette_key < MOON_PALETTE_COUNT && frame_palette[palette_key].present ? frame_palette[palette_key].rgb : frame_color;
 
         for (uint8_t i = 0; i < frame_count; ++i) {
             const moon_lighting_frame_layer_t *layer = &frame_layers[i];
             uint8_t layer_led = led;
-            if (key == MOON_SPACE_KEY_ID && (layer->settings.effect == RGB_MATRIX_TYPING_HEATMAP ||
-                                            layer->settings.effect == RGB_MATRIX_DIGITAL_RAIN)) {
+            if (!space_neighbour && key == MOON_SPACE_KEY_ID && ((layer->settings.effect & ~MOON_LAYER_COLOR) == RGB_MATRIX_TYPING_HEATMAP ||
+                                            (layer->settings.effect & ~MOON_LAYER_COLOR) == RGB_MATRIX_DIGITAL_RAIN)) {
                 layer_led = g_led_config.matrix_co[row][col];
             }
             const RGB upper = layer->pixels[layer_led];
             const uint8_t strength = layer->settings.strength;
-            if (pcilabs_lighting_brightness_effect(layer->settings.effect)) {
+            if (pcilabs_lighting_brightness_effect(layer->settings.effect & ~MOON_LAYER_COLOR)) {
                 const uint8_t mask = pcilabs_lighting_mix(UINT8_MAX, upper.r, strength);
                 pixel.r = pcilabs_lighting_mix(0, pixel.r, mask);
                 pixel.g = pcilabs_lighting_mix(0, pixel.g, mask);
@@ -327,6 +388,7 @@ static void pcilabs_lighting_draw_rt(led_flags_t flags) {
         if (!HAS_ANY_FLAGS(g_led_config.flags[led], flags)) continue;
         uint8_t row, col;
         pcilabs_lighting_led_position(led, &row, &col);
+        if (col >= MATRIX_COLS || pcilabs_space_neighbour_led(led)) continue;
         const uint8_t state = key_state[row][col];
         if (state == MOON_KEY_ACTIVE) rgb_matrix_set_color(led, 0, frame_hsv.v, 0);
         if (state == MOON_KEY_RESET) rgb_matrix_set_color(led, frame_hsv.v, 0, 0);

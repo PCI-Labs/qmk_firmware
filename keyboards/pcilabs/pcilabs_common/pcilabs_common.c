@@ -20,6 +20,7 @@
 #include "scanfunctions.h"
 #include "print.h"
 #include "rawhid.h"
+#include "profiles.h"
 #ifdef XINPUT_ENABLE
 #    include "xinput_moon.h"
 #endif
@@ -151,6 +152,7 @@ bool process_record_kb(uint16_t keycode, keyrecord_t *record) {
 
 
 void values_save(void) {
+    if (pcilabs_profiles_enabled()) return;
     eeconfig_kb_t kb_config;
 
     for (uint8_t row = 0; row < MATRIX_ROWS; row++) {
@@ -164,7 +166,11 @@ void values_save(void) {
 #ifdef XINPUT_ENABLE
     // Matrix position (2, 13) has no sensor on TMTNG60 Moon. Its former padding byte
     // marks an XInput-aware settings block and stores the mode without growing EEPROM.
+#if MATRIX_ROWS == 1
+    eeconfig_update_user(0x544D0100U | pcilabs_xinput_mode());
+#else
     kb_config.key_configs[2][13].gamepad_target = PCILABS_XINPUT_EEPROM_TAG | pcilabs_xinput_mode();
+#endif
 #endif
     eeconfig_update_kb_datablock(&kb_config.config_raw);
 }
@@ -205,8 +211,29 @@ void values_load(void) {
     }
 
 #ifdef XINPUT_ENABLE
+#if MATRIX_ROWS == 1
+    const uint32_t user = eeconfig_read_user();
+    const uint8_t stored_mode = user;
+    const bool has_xinput_data = (user & ~PCILABS_XINPUT_MODE_MASK) == 0x544D0100U;
+    if (!has_xinput_data) {
+        // Base remains at the same address. Move the legacy macro region before initializing Fn1/Fn2.
+        const uintptr_t old_macro = EECONFIG_SIZE + 2 * MATRIX_COLS;
+        const uintptr_t new_macro = EECONFIG_SIZE + 6 * MATRIX_COLS;
+        const uint16_t size = dynamic_keymap_macro_get_buffer_size();
+        for (uint16_t i = size; i > 0; i--) {
+            const uint8_t value = eeprom_read_byte((const uint8_t *)(old_macro + i - 1));
+            eeprom_update_byte((uint8_t *)(new_macro + i - 1), value);
+        }
+        if (size) eeprom_update_byte((uint8_t *)(new_macro + size - 1), 0);
+        for (uint8_t layer = 1; layer < DYNAMIC_KEYMAP_LAYER_COUNT; layer++) {
+            for (uint8_t col = 0; col < MATRIX_COLS; col++) dynamic_keymap_set_keycode(layer, 0, col, KC_TRNS);
+        }
+        eeconfig_update_user(0x544D0100U);
+    }
+#else
     const uint8_t stored_mode = kb_config.key_configs[2][13].gamepad_target;
     const bool has_xinput_data = (stored_mode & ~PCILABS_XINPUT_MODE_MASK) == PCILABS_XINPUT_EEPROM_TAG;
+#endif
     pcilabs_xinput_load_mode(has_xinput_data ? stored_mode : 0);
 #endif
 
@@ -249,6 +276,8 @@ void keyboard_post_init_kb(void) {
     pcilabs_load_key_rgb_colors();
 #endif
 
+    pcilabs_profiles_init();
+
     // Call user-level post init if defined
     keyboard_post_init_user();
 }
@@ -257,6 +286,8 @@ void keyboard_post_init_kb(void) {
 // process_record_user
 // -----------------------------------------------------------------------------
 bool process_record_user(uint16_t keycode, keyrecord_t *record) {
+    if (!pcilabs_profile_key_event(keycode, record->event.pressed)) return false;
+    if (keycode == QK_CLEAR_EEPROM && record->event.pressed && !pcilabs_profiles_reset()) return false;
 #ifdef CONSOLE_ENABLE
     uprintf("KL: kc: 0x%04X, col: %2u, row: %2u, pressed: %u, time: %5u, int: %u, count: %u\n",
             keycode,

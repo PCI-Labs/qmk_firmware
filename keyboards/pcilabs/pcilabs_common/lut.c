@@ -68,13 +68,19 @@ uint16_t adc_to_distance(uint16_t adc, switch_type_t sw) {
 
 void generate_lut(void) {
     for (switch_type_t sw = latenpow; sw <= KS_20; ++sw) {
-        for (uint16_t i = 0; i < ADC_RESOLUTION_MAX; i++) {
-#ifndef PCILABS_GD32_FLOAT_LUT
+#ifdef PCILABS_GD32_FLOAT_LUT
+        // GD32 only looks up positive travel from rest. Both switch curves saturate
+        // before the end of this range, so further travel uses the last entry.
+        const int32_t rest = distance_to_adc(0, sw);
+        for (int32_t excursion = 0; excursion < LUT_VALUE_COUNT; ++excursion) {
+            const int32_t adc = rest + (sw == latenpow ? excursion : -excursion);
+            luts[sw].values[excursion] = adc_to_distance(MAX(0, MIN(adc, (ADC_RESOLUTION_MAX) - 1)), sw);
+        }
+#else
+        for (uint16_t i = 0; i < LUT_VALUE_COUNT; i++) {
             printf("%d ", adc_to_distance(i, sw));
-#endif
             luts[sw].values[i] = adc_to_distance(i, sw);
         }
-#ifndef PCILABS_GD32_FLOAT_LUT
         printf("/n/n/n");
 #endif
     }

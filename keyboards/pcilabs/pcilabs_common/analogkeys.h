@@ -39,7 +39,7 @@ typedef struct {
     int32_t  offset;
     bool     in_cda_zone;
     uint16_t raw;
-    uint16_t (*lut)[ADC_RESOLUTION_MAX];
+    uint16_t (*lut)[LUT_VALUE_COUNT];
     key_config_t; // gcc extension, use -fplan9-extensions
     struct {
         uint32_t sum;

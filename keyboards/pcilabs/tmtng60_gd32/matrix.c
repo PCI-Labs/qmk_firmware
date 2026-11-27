@@ -185,8 +185,7 @@ bool matrix_scan_custom(matrix_row_t current_matrix[]) {
             const uint16_t gain = lighting_gain + (rising ? LATENPOW_TRAVEL_GAIN : 0);
             excursion += ((excursion - TRAVEL_GAIN_START_ADC) * gain) >> GD32_LED_LOAD_SHIFT;
         }
-        const int32_t adc_index = resting + (rising ? excursion : -excursion);
-        key->value = excursion <= 0 ? 0 : (*key->lut)[MAX(0, MIN(adc_index, (ADC_RESOLUTION_MAX) - 1))];
+        key->value = excursion <= 0 ? 0 : (*key->lut)[MIN(excursion, LUT_VALUE_COUNT - 1)];
         matrix_read_mode_array[key->mode](row, position.col, key);
         const bool down = (*row & mask) != 0;
         if (down) seen_down[position.row] |= mask;

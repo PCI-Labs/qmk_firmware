@@ -19,7 +19,7 @@ typedef struct {
     const lut_scalar_t b;
     const lut_scalar_t c;
     const lut_scalar_t d;
-    uint16_t      values[ADC_RESOLUTION_MAX];
+    uint16_t      values[LUT_VALUE_COUNT];
 } lut_t;
 
 extern lut_t luts[];

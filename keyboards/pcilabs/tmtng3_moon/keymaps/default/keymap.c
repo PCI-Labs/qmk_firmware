@@ -11,6 +11,8 @@ const uint16_t PROGMEM keymaps[][MATRIX_ROWS][MATRIX_COLS] = {
      * │ Z │ X │ C │
      * └───┴───┴───┘
      */
-    [0] = LAYOUT(KC_Z, KC_X, KC_C)
+    [0] = LAYOUT(KC_Z, KC_X, KC_C),
+    [1] = LAYOUT(KC_TRNS, KC_TRNS, KC_TRNS),
+    [2] = LAYOUT(KC_TRNS, KC_TRNS, KC_TRNS)
 };
 
