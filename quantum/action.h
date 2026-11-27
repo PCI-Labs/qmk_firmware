@@ -50,13 +50,16 @@ typedef struct {
 #ifndef NO_ACTION_TAPPING
     tap_t tap;
 #endif
-#if defined(COMBO_ENABLE) || defined(REPEAT_KEY_ENABLE)
+#if defined(COMBO_ENABLE) || defined(REPEAT_KEY_ENABLE) || defined(PCILABS_ADVANCED_KEYS)
     uint16_t keycode;
 #endif
 } keyrecord_t;
 
 /* Execute action per keyevent */
 void action_exec(keyevent_t event);
+#ifdef PCILABS_ADVANCED_KEYS
+void action_exec_with_keycode(keyevent_t event, uint16_t keycode);
+#endif
 
 /* action for key */
 action_t action_for_key(uint8_t layer, keypos_t key);

@@ -12,6 +12,9 @@ SPDX-License-Identifier: GPL-2.0-or-later
 
 
 typedef enum __attribute__((__packed__)) { static_actuation, dynamic_actuation, continuous_dynamic_actuation, dynamic_keystroke } analog_mode_t;
+static inline analog_mode_t pcilabs_base_mode(analog_mode_t mode) {
+    return mode <= continuous_dynamic_actuation ? mode : dynamic_actuation;
+}
 typedef enum __attribute__((__packed__)) { latenpow, KS_20 } switch_type_t;
 static const uint16_t switch_ranges[] = {[latenpow] = 400, [KS_20] = 410};
 

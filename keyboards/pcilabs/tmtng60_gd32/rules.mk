@@ -23,7 +23,7 @@ SRC += pcilabs_common/lut.c \
        pcilabs_common/profiles.c \
        pcilabs_common/rawhid.c \
        pcilabs_common/multiplexer/multiplexer.c
-SRC += matrix.c gd32_adc.c flash_migration.c xinput_moon.c gd32_calibration.c gd32_calibration_flash.c saikou_identity.c
+SRC += advanced_keys.c matrix.c gd32_adc.c flash_migration.c xinput_moon.c gd32_calibration.c gd32_calibration_flash.c saikou_identity.c
 
 OPT_DEFS += -DXINPUT_ENABLE -DSHARED_EP_ENABLE -DKEYBOARD_SHARED_EP
 RAW_ENABLE = yes

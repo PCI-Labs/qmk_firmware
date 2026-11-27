@@ -6,6 +6,9 @@
 #include "hal.h"
 #include "raw_hid.h"
 #include <string.h>
+#ifdef PCILABS_ADVANCED_KEYS
+#    include "advanced_keys.h"
+#endif
 #ifdef XINPUT_ENABLE
 #    include "xinput_moon.h"
 #endif
@@ -19,7 +22,12 @@ enum {
     NONE = 255,
     NAME_BYTES = 24,
     COMMIT = 0x51A9,
-    SLOT_FORMAT = 0x50524F02,
+    SLOT_FORMAT_V2 = 0x50524F02,
+#ifdef PCILABS_ADVANCED_KEYS
+    SLOT_FORMAT = 0x50524F03,
+#else
+    SLOT_FORMAT = SLOT_FORMAT_V2,
+#endif
     DEVICE_FORMAT = 0x50444501,
 };
 
@@ -38,7 +46,22 @@ typedef struct {
     uint8_t occupied;
     uint8_t preset;
     uint8_t name[NAME_BYTES];
+} profile_slot_v2_t;
+
+#ifdef PCILABS_ADVANCED_KEYS
+typedef struct {
+    union {
+        profile_slot_v2_t legacy;
+        struct {
+            profile_settings_t settings;
+            uint8_t occupied, preset, name[NAME_BYTES];
+        };
+    };
+    advanced_table_t advanced;
 } profile_slot_t;
+#else
+typedef profile_slot_v2_t profile_slot_t;
+#endif
 
 typedef struct {
     uint8_t layer, row, col;
@@ -220,6 +243,7 @@ static void restore(const profile_settings_t *settings) {
             const switch_type_t detected = key->switch_type;
 #endif
             memcpy(key->config_raw, settings->keys[row][col].config_raw, EECONFIG_KEY_DATA_SIZE);
+            key->mode = pcilabs_base_mode(key->mode);
 #ifdef PCILABS_GD32_LUT_CALIBRATION
             key->switch_type = detected;
 #endif
@@ -241,11 +265,32 @@ static void restore(const profile_settings_t *settings) {
 }
 
 static bool save_slot(uint8_t slot, const profile_slot_t *value) {
-    return write_journal(&slot_journals[slot], SLOT_FORMAT, value, sizeof(*value));
+    journal_t *journal = &slot_journals[slot];
+#ifdef PCILABS_ADVANCED_KEYS
+    if (journal->offset && ((const record_header_t *)address(journal->offset))->format == SLOT_FORMAT_V2) {
+        const uint32_t bank = journal->offset < journal->base + BANK_SIZE ? journal->base + BANK_SIZE : journal->base;
+        if (!write_record(bank, true, SLOT_FORMAT, journal->sequence + 1, value, sizeof(*value))) return false;
+        journal->offset = bank;
+        ++journal->sequence;
+        return true;
+    }
+#endif
+    return write_journal(journal, SLOT_FORMAT, value, sizeof(*value));
 }
 
 static const profile_slot_t *saved_slot(uint8_t slot) {
     return (const profile_slot_t *)((const record_header_t *)address(slot_journals[slot].offset) + 1);
+}
+
+static void copy_slot(uint8_t slot, profile_slot_t *destination) {
+#ifdef PCILABS_ADVANCED_KEYS
+    if (((const record_header_t *)address(slot_journals[slot].offset))->format == SLOT_FORMAT_V2) {
+        memset(destination, 0, sizeof(*destination));
+        memcpy(&destination->legacy, saved_slot(slot), sizeof(destination->legacy));
+        return;
+    }
+#endif
+    *destination = *saved_slot(slot);
 }
 
 static bool occupied(uint8_t slot) {
@@ -264,6 +309,13 @@ static void capture_active(void) {
     }
 #endif
     dirty = memcmp(current, saved, sizeof(*current)) != 0;
+#ifdef PCILABS_ADVANCED_KEYS
+    if (((const record_header_t *)address(slot_journals[slot].offset))->format == SLOT_FORMAT_V2) {
+        dirty |= active_profile.advanced.count != 0 || active_profile.advanced.tick_rate != 0;
+    } else {
+        dirty |= memcmp(&active_profile.advanced, &saved_slot(slot)->advanced, sizeof(advanced_table_t)) != 0;
+    }
+#endif
 }
 
 static bool save_device(const profile_device_t *value) {
@@ -282,6 +334,13 @@ void pcilabs_profiles_init(void) {
     for (uint8_t slot = 0; slot < capacity; ++slot) {
         const uint32_t base = PROFILE_START + (slot + 1) * 2 * BANK_SIZE;
         load_journal(&slot_journals[slot], base, SLOT_FORMAT, NULL, sizeof(profile_slot_t));
+#ifdef PCILABS_ADVANCED_KEYS
+        journal_t legacy;
+        load_journal(&legacy, base, SLOT_FORMAT_V2, NULL, sizeof(profile_slot_v2_t));
+        if (legacy.offset && (!slot_journals[slot].offset || (int32_t)(legacy.sequence - slot_journals[slot].sequence) > 0)) {
+            slot_journals[slot] = legacy;
+        }
+#endif
     }
     if (!occupied(selected.active)) {
         for (uint8_t slot = 0; slot < capacity; ++slot) {
@@ -307,8 +366,11 @@ void pcilabs_profiles_init(void) {
             selected.active = 0;
         }
     }
-    active_profile = *saved_slot(selected.active);
+    copy_slot(selected.active, &active_profile);
     restore(&active_profile.settings);
+#ifdef PCILABS_ADVANCED_KEYS
+    pcilabs_advanced_load(&active_profile.advanced);
+#endif
 }
 
 bool pcilabs_profiles_reset(void) {
@@ -322,7 +384,12 @@ bool pcilabs_profiles_reset(void) {
         }
     }
     eflStop(&EFLD1);
-    if (success) capacity = 0;
+    if (success) {
+        capacity = 0;
+#ifdef PCILABS_ADVANCED_KEYS
+        pcilabs_advanced_load(NULL);
+#endif
+    }
     return success;
 }
 
@@ -378,6 +445,9 @@ bool pcilabs_profile_key_event(uint16_t keycode, bool pressed) {
 }
 
 static bool keys_released(void) {
+#ifdef PCILABS_ADVANCED_KEYS
+    if (!pcilabs_advanced_physical_released()) return false;
+#endif
     for (uint8_t row = 0; row < MATRIX_ROWS; ++row) if (matrix_get_row(row)) return false;
     return true;
 }
@@ -395,10 +465,16 @@ static uint8_t activate(uint8_t slot, bool discard) {
     profile_device_t next = selected;
     next.active = slot;
     if (!save_device(&next)) return STORAGE_ERROR;
+#ifdef PCILABS_ADVANCED_KEYS
+    pcilabs_advanced_clear();
+#endif
     clear_keyboard();
     layer_clear();
-    active_profile = *saved_slot(slot);
+    copy_slot(slot, &active_profile);
     restore(&active_profile.settings);
+#ifdef PCILABS_ADVANCED_KEYS
+    pcilabs_advanced_load(&active_profile.advanced);
+#endif
     dirty = false;
     ++epoch;
     writer_armed = false;
@@ -419,6 +495,9 @@ static uint8_t mutate(const uint8_t *data) {
             slot_buffer.preset = data[7];
             memcpy(slot_buffer.name, data + 8, sizeof(slot_buffer.name));
             if (slot_buffer.preset) {
+#ifdef PCILABS_ADVANCED_KEYS
+                memset(&slot_buffer.advanced, 0, sizeof(slot_buffer.advanced));
+#endif
                 for (uint8_t row = 0; row < MATRIX_ROWS; ++row) {
                     for (uint8_t col = 0; col < MATRIX_COLS; ++col) {
                         key_config_t *key = &slot_buffer.settings.keys[row][col];
@@ -444,7 +523,7 @@ static uint8_t mutate(const uint8_t *data) {
         case 5: {
             if (!occupied(slot)) return INVALID;
             // Write the committed settings with the new name. RAM edits stay unsaved.
-            slot_buffer = *saved_slot(slot);
+            copy_slot(slot, &slot_buffer);
             memcpy(slot_buffer.name, data + 8, sizeof(slot_buffer.name));
             if (!memcmp(slot_buffer.name, saved_slot(slot)->name, sizeof(slot_buffer.name))) return OK;
             if (!save_slot(slot, &slot_buffer)) return STORAGE_ERROR;
@@ -485,6 +564,12 @@ static uint8_t mutate(const uint8_t *data) {
             return INVALID;
     }
 }
+
+#ifdef PCILABS_ADVANCED_KEYS
+void pcilabs_profiles_advanced_receive(const uint8_t *data, uint8_t length) {
+    if (capacity) pcilabs_advanced_receive(data, length, &active_profile.advanced, epoch, writer_armed);
+}
+#endif
 
 void pcilabs_profiles_receive(const uint8_t *data, uint8_t length) {
     if (!capacity || length != 32 || data[1] != 1) return;

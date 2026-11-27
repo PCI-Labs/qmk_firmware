@@ -5,6 +5,9 @@
 #include <stdint.h>
 
 #define PCILABS_PROFILE_REPORT 0x14
+#ifdef PCILABS_ADVANCED_KEYS
+void pcilabs_profiles_advanced_receive(const uint8_t *data, uint8_t length);
+#endif
 #define PCILABS_PROFILE_LIGHTING_BYTES (40 + 4 * (MATRIX_ROWS == 1 ? MATRIX_COLS : RGB_MATRIX_LED_COUNT))
 
 void pcilabs_profiles_init(void);

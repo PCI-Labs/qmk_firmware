@@ -27,6 +27,9 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 #include "action_tapping.h"
 #include "action_util.h"
 #include "action.h"
+#ifdef PCILABS_ADVANCED_KEYS
+#    include "advanced_keys.h"
+#endif
 #include "wait.h"
 #include "keycode_config.h"
 #include "debug.h"
@@ -70,7 +73,15 @@ __attribute__((weak)) bool get_retro_tapping(uint16_t keycode, keyrecord_t *reco
  *
  * FIXME: Needs documentation.
  */
+#ifdef PCILABS_ADVANCED_KEYS
 void action_exec(keyevent_t event) {
+    action_exec_with_keycode(event, 0);
+}
+
+void action_exec_with_keycode(keyevent_t event, uint16_t keycode) {
+#else
+void action_exec(keyevent_t event) {
+#endif
     if (IS_EVENT(event)) {
         ac_dprintf("\n---- action_exec: start -----\n");
         ac_dprintf("EVENT: ");
@@ -94,6 +105,9 @@ void action_exec(keyevent_t event) {
 #endif
 
     keyrecord_t record = {.event = event};
+#ifdef PCILABS_ADVANCED_KEYS
+    record.keycode = keycode;
+#endif
 
 #ifndef NO_ACTION_ONESHOT
     if (keymap_config.oneshot_enable) {
@@ -285,7 +299,7 @@ void process_record(keyrecord_t *record) {
 }
 
 void process_record_handler(keyrecord_t *record) {
-#if defined(COMBO_ENABLE) || defined(REPEAT_KEY_ENABLE)
+#if defined(COMBO_ENABLE) || defined(REPEAT_KEY_ENABLE) || defined(PCILABS_ADVANCED_KEYS)
     action_t action;
     if (record->keycode) {
         action = action_for_keycode(record->keycode);
@@ -632,7 +646,11 @@ void process_action(keyrecord_t *record, action_t action) {
                     break;
 #    endif
                 case OP_ON_OFF:
+#ifdef PCILABS_ADVANCED_KEYS
+                    pcilabs_advanced_layer_edge(action.layer_tap.val, event.pressed);
+#else
                     event.pressed ? layer_on(action.layer_tap.val) : layer_off(action.layer_tap.val);
+#endif
                     break;
                 case OP_OFF_ON:
                     event.pressed ? layer_off(action.layer_tap.val) : layer_on(action.layer_tap.val);
@@ -880,6 +898,9 @@ void process_action(keyrecord_t *record, action_t action) {
  * FIXME: Needs documentation.
  */
 __attribute__((weak)) void register_code(uint8_t code) {
+#ifdef PCILABS_ADVANCED_KEYS
+    if (!pcilabs_advanced_code_edge(code, true)) return;
+#endif
     if (code == KC_NO) {
         return;
 
@@ -950,6 +971,9 @@ __attribute__((weak)) void register_code(uint8_t code) {
  * FIXME: Needs documentation.
  */
 __attribute__((weak)) void unregister_code(uint8_t code) {
+#ifdef PCILABS_ADVANCED_KEYS
+    if (!pcilabs_advanced_code_edge(code, false)) return;
+#endif
     if (code == KC_NO) {
         return;
 
@@ -1070,6 +1094,9 @@ __attribute__((weak)) void unregister_weak_mods(uint8_t mods) {
  * FIXME: Needs documentation.
  */
 void clear_keyboard(void) {
+#ifdef PCILABS_ADVANCED_KEYS
+    pcilabs_advanced_reset_owners();
+#endif
     clear_mods();
     clear_keyboard_but_mods();
 }
@@ -1112,7 +1139,7 @@ bool is_tap_record(keyrecord_t *record) {
         return false;
     }
 
-#if defined(COMBO_ENABLE) || defined(REPEAT_KEY_ENABLE)
+#if defined(COMBO_ENABLE) || defined(REPEAT_KEY_ENABLE) || defined(PCILABS_ADVANCED_KEYS)
     action_t action;
     if (record->keycode) {
         action = action_for_keycode(record->keycode);

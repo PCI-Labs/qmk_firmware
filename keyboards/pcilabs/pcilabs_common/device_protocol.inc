@@ -33,10 +33,13 @@ _Static_assert(DEVICE_SNAPSHOT_SIZE <= 256 * DEVICE_CHUNK_SIZE, "Snapshot must f
 #ifndef PCILABS_FIRMWARE_PATCH
 #define PCILABS_FIRMWARE_PATCH 0
 #endif
+#ifndef PCILABS_MIN_APP_PATCH
+#define PCILABS_MIN_APP_PATCH 1
+#endif
 
 // The release packer and configurator both inspect this record in the binary.
 static const uint8_t device_firmware_metadata[] __attribute__((used)) = {
-    'T', 'M', 'T', 'N', 'G', 'F', 'W', '1', PCILABS_BOARD_ID, DEVICE_PROTOCOL_VERSION, 1, 0, PCILABS_FIRMWARE_PATCH + 1, 0, 5, 1
+    'T', 'M', 'T', 'N', 'G', 'F', 'W', '1', PCILABS_BOARD_ID, DEVICE_PROTOCOL_VERSION, 1, 0, PCILABS_FIRMWARE_PATCH + 1, 0, 5, PCILABS_MIN_APP_PATCH
 };
 
 static uint8_t device_snapshot[DEVICE_SNAPSHOT_SIZE];
@@ -141,6 +144,9 @@ static void device_protocol_receive(const uint8_t *data, uint8_t length) {
         const volatile uint8_t *metadata = device_firmware_metadata;
         for (uint8_t i = 0; i < 8; i++) response[3 + i] = metadata[8 + i];
         response[11] = DEVICE_CAPABILITIES | (pcilabs_profiles_enabled() ? 8 : 0);
+#ifdef PCILABS_ADVANCED_KEYS
+        if (pcilabs_profiles_enabled()) response[11] |= 0x10 | 0x20;
+#endif
         response[12] = MATRIX_ROWS;
         response[13] = MATRIX_COLS;
         response[14] = DYNAMIC_KEYMAP_LAYER_COUNT;

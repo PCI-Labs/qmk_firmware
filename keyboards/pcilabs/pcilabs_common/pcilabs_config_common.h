@@ -30,7 +30,7 @@ SPDX-License-Identifier: GPL-2.0-or-later
 #    define LUT_VALUE_COUNT (ADC_RESOLUTION_MAX)
 #endif
 
-#define SMA_SAMPLE_EXP 5
+#define SMA_SAMPLE_EXP 3
 #define SMA_SAMPLE_SIZE (1 << SMA_SAMPLE_EXP)
 
 #ifdef RGB_MATRIX_ENABLE

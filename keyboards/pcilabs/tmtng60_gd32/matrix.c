@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "quantum.h"
 
+#include "advanced_keys.h"
 #include "gd32_adc.h"
 #include "gd32_calibration.h"
 #include "gd32_lighting_load.h"
@@ -194,6 +195,7 @@ bool matrix_scan_custom(matrix_row_t current_matrix[]) {
     }
     if (busy) last_activity = now;
     pcilabs_xinput_update(physical_matrix, current_matrix);
+    pcilabs_advanced_scan(current_matrix, physical_matrix, now);
     const bool changed = memcmp(previous_matrix, current_matrix, sizeof(previous_matrix)) != 0;
     GD32_PROFILE_END(GD32_PROFILE_MATRIX, matrix_start);
     return changed;

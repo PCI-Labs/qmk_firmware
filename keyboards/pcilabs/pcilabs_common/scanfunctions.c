@@ -205,5 +205,5 @@ void (*matrix_read_mode_array[7])(matrix_row_t*, uint8_t, analog_key_t*) = {
     [static_actuation]             = matrix_read_cols_static_actuation,
     [dynamic_actuation]            = matrix_read_cols_dynamic_actuation,
     [continuous_dynamic_actuation] = matrix_read_cols_continuous_dynamic_actuation,
-    [dynamic_keystroke]            = NULL
+    [dynamic_keystroke]            = matrix_read_cols_dynamic_actuation
 };

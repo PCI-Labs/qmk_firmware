@@ -180,6 +180,7 @@ static void load_key_config(analog_key_t *key, const uint8_t config_raw[EECONFIG
     const switch_type_t detected_switch = key->switch_type;
 #endif
     memcpy(key->config_raw, config_raw, EECONFIG_KEY_DATA_SIZE);
+    key->mode = pcilabs_base_mode(key->mode);
 #ifdef PCILABS_GD32_LUT_CALIBRATION
     key->switch_type = detected_switch;
 #endif

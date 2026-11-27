@@ -218,6 +218,12 @@ void raw_hid_receive(uint8_t *data, uint8_t length) {
         pcilabs_profiles_receive(data, length);
         return;
     }
+#ifdef PCILABS_ADVANCED_KEYS
+    if (data[0] == 0x15) {
+        pcilabs_profiles_advanced_receive(data, length);
+        return;
+    }
+#endif
     report_id_t report_id = data[0];
     if (!pcilabs_profiles_accept_settings()) {
         switch (report_id) {
@@ -304,7 +310,7 @@ void raw_hid_receive(uint8_t *data, uint8_t length) {
             uint16_t     row_val     = (uint16_t)data[2] | (uint16_t)data[3] << 8;
             key_config_t new_config  = {
                 .switch_type         = data[4],
-                .mode                = data[5],
+                .mode                = pcilabs_base_mode(data[5]),
                 .actuation_point     = (uint16_t)data[6] | (uint16_t)data[7] << 8,
                 .press_sensitivity   = data[8],
                 .release_sensitivity = data[9],

@@ -5,7 +5,9 @@ SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 #include "pcilabs_common/pcilabs_config_common.h"
 #define PCILABS_BOARD_ID 2
-#define PCILABS_FIRMWARE_PATCH 1
+#define PCILABS_ADVANCED_KEYS
+#define PCILABS_FIRMWARE_PATCH 4
+#define PCILABS_MIN_APP_PATCH 2
 #define USB_SERIAL_NUMBER_DYNAMIC
 #define PCILABS_SAIKOU_IDENTITY
 #define RAW_USAGE_PAGE 0xFF60
