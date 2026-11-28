@@ -301,3 +301,17 @@ bool process_record_user(uint16_t keycode, keyrecord_t *record) {
 #endif
     return true;
 }
+
+void post_process_record_kb(uint16_t keycode, keyrecord_t *record) {
+#if defined(RGB_MATRIX_ENABLE) && !defined(RGB_MATRIX_DISABLE_KEYCODES)
+#    ifdef RGB_TRIGGER_ON_KEYDOWN
+    const bool rgb_trigger = record->event.pressed;
+#    else
+    const bool rgb_trigger = !record->event.pressed;
+#    endif
+    if (rgb_trigger && (IS_RGB_MATRIX_KEYCODE(keycode) || IS_UNDERGLOW_KEYCODE(keycode) || IS_RGB_KEYCODE(keycode))) {
+        pcilabs_profiles_rgb_changed();
+    }
+#endif
+    post_process_record_user(keycode, record);
+}

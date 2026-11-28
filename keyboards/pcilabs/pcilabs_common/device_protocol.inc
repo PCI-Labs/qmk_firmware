@@ -147,6 +147,7 @@ static void device_protocol_receive(const uint8_t *data, uint8_t length) {
 #ifdef PCILABS_ADVANCED_KEYS
         if (pcilabs_profiles_enabled()) response[11] |= 0x10 | 0x20;
 #endif
+        if (pcilabs_profiles_presets_enabled()) response[11] |= 0x40;
         response[12] = MATRIX_ROWS;
         response[13] = MATRIX_COLS;
         response[14] = DYNAMIC_KEYMAP_LAYER_COUNT;

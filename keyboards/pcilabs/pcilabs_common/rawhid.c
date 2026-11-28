@@ -214,6 +214,10 @@ void raw_hid_receive(uint8_t *data, uint8_t length) {
         device_protocol_receive(data, length);
         return;
     }
+    if (data[0] == PCILABS_LIGHTING_PRESET_REPORT) {
+        pcilabs_profiles_presets_receive(data, length);
+        return;
+    }
     if (data[0] == PCILABS_PROFILE_REPORT) {
         pcilabs_profiles_receive(data, length);
         return;

@@ -5,6 +5,7 @@
 #include <stdint.h>
 
 #define PCILABS_PROFILE_REPORT 0x14
+#define PCILABS_LIGHTING_PRESET_REPORT 0x16
 #ifdef PCILABS_ADVANCED_KEYS
 void pcilabs_profiles_advanced_receive(const uint8_t *data, uint8_t length);
 #endif
@@ -14,6 +15,9 @@ void pcilabs_profiles_init(void);
 bool pcilabs_profiles_enabled(void);
 bool pcilabs_profiles_reset(void);
 bool pcilabs_profiles_accept_settings(void);
+bool pcilabs_profiles_presets_enabled(void);
+void pcilabs_profiles_presets_receive(const uint8_t *data, uint8_t length);
+void pcilabs_profiles_rgb_changed(void);
 void pcilabs_profiles_receive(const uint8_t *data, uint8_t length);
 bool pcilabs_profile_shortcut_active(uint8_t row, uint8_t col);
 bool pcilabs_profile_key_event(uint16_t keycode, bool pressed);

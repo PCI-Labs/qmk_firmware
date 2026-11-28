@@ -16,11 +16,18 @@
 enum {
     PROFILE_START = 0x20000,
     PROFILE_END = 0x25000,
+    PRESET_START = PROFILE_END,
+    PRESET_END = 0x29000,
     BANK_SIZE = 2048,
     SLOT_COUNT = 4,
     SHORTCUT_COUNT = 5,
     NONE = 255,
     NAME_BYTES = 24,
+    PRESET_COUNT = 8,
+    PRESET_NAME_BYTES = 24,
+    PRESET_LED_COUNT = 65,
+    PRESET_ENTRY_BYTES = PRESET_NAME_BYTES + PRESET_LED_COUNT * 3,
+    PRESET_CHUNK_BYTES = 21,
     COMMIT = 0x51A9,
     SLOT_FORMAT_V2 = 0x50524F02,
 #ifdef PCILABS_ADVANCED_KEYS
@@ -28,7 +35,9 @@ enum {
 #else
     SLOT_FORMAT = SLOT_FORMAT_V2,
 #endif
-    DEVICE_FORMAT = 0x50444501,
+    DEVICE_FORMAT_V1 = 0x50444501,
+    DEVICE_FORMAT = 0x50444502,
+    PRESET_FORMAT = 0x504C0101,
 };
 
 typedef struct {
@@ -70,7 +79,25 @@ typedef struct {
 typedef struct {
     uint8_t active;
     shortcut_t shortcuts[SHORTCUT_COUNT];
+    uint8_t rgb_override_mask;
+    rgb_config_t rgb_overrides[SLOT_COUNT];
 } profile_device_t;
+
+typedef struct {
+    uint8_t active;
+    shortcut_t shortcuts[SHORTCUT_COUNT];
+} profile_device_v1_t;
+
+typedef struct __attribute__((packed)) {
+    uint8_t name[PRESET_NAME_BYTES];
+    uint8_t colors[PRESET_LED_COUNT * 3];
+} preset_entry_t;
+
+typedef struct __attribute__((packed)) {
+    uint8_t count;
+    preset_entry_t entries[PRESET_COUNT];
+    uint8_t padding;
+} preset_catalog_t;
 
 typedef struct {
     uint32_t format, sequence, reserved;
@@ -83,16 +110,26 @@ typedef struct {
 
 _Static_assert(sizeof(profile_slot_t) + sizeof(record_header_t) <= BANK_SIZE, "Profile exceeds one bank");
 _Static_assert(sizeof(profile_slot_t) % 2 == 0 && sizeof(profile_device_t) % 2 == 0, "Flash requires halfwords");
+_Static_assert(sizeof(preset_catalog_t) == 2 + PRESET_COUNT * PRESET_ENTRY_BYTES, "Unexpected preset catalog layout");
+_Static_assert(sizeof(preset_catalog_t) + sizeof(record_header_t) <= BANK_SIZE, "Preset catalog exceeds one bank");
 _Static_assert(sizeof(record_header_t) % _Alignof(profile_slot_t) == 0, "Unaligned flash payload");
 _Static_assert(PROFILE_START + (SLOT_COUNT + 1) * 2 * BANK_SIZE == PROFILE_END, "Invalid profile region");
+_Static_assert(PRESET_START + SLOT_COUNT * 2 * BANK_SIZE == PRESET_END, "Invalid preset region");
 
 static profile_slot_t active_profile;
 static profile_slot_t slot_buffer;
 static journal_t slot_journals[SLOT_COUNT];
 static journal_t device_journal;
+static journal_t preset_journals[SLOT_COUNT];
 static profile_device_t selected;
+static preset_catalog_t preset_catalog;
+static uint8_t preset_upload[PRESET_ENTRY_BYTES];
 static uint8_t capacity;
 static bool dirty;
+static bool preset_storage;
+static bool preset_upload_active;
+static uint8_t preset_upload_slot, preset_upload_id, preset_upload_next_chunk;
+static uint16_t preset_upload_crc;
 static uint8_t requested = NONE;
 static uint16_t epoch = 1;
 static uint16_t revision = 1;
@@ -212,8 +249,51 @@ static uint8_t available_slots(void) {
     return count;
 }
 
+static bool preset_storage_available(void) {
+    if (!capacity) return false;
+
+    BaseFlash *flash = (BaseFlash *)&EFLD1;
+    const flash_descriptor_t *descriptor = flashGetDescriptor(flash);
+    uint32_t flash_size = descriptor->size;
+#ifdef WEAR_LEVELING_EFL_FLASH_SIZE
+    flash_size = MIN(flash_size, WEAR_LEVELING_EFL_FLASH_SIZE);
+#elif defined(FLASHSIZE_BASE)
+    flash_size = MIN(flash_size, (*(const volatile uint16_t *)FLASHSIZE_BASE) * 1024U);
+#endif
+    // Keep the existing EEPROM, lighting and GD32 calibration reservations intact.
+    const uint32_t end = MIN(0x3D800U, flash_size >= 0x2000U ? flash_size - 0x2000U : 0U);
+    if (PRESET_END > end || !sector_size || BANK_SIZE % sector_size || PRESET_START % sector_size) return false;
+
+    for (uint32_t offset = PRESET_START; offset < PRESET_END; offset += sector_size) {
+        const flash_sector_t sector = offset / sector_size;
+        if (sector >= descriptor->sectors_count || flashGetSectorOffset(flash, sector) != offset ||
+            flashGetSectorSize(flash, sector) != sector_size) return false;
+    }
+    return true;
+}
+
+static void load_preset_catalog(uint8_t slot) {
+    memset(&preset_catalog, 0, sizeof(preset_catalog));
+    if (!preset_storage || slot >= capacity || !preset_journals[slot].offset) return;
+    const void *record = read_record(preset_journals[slot].offset, PRESET_FORMAT, sizeof(preset_catalog));
+    if (record) memcpy(&preset_catalog, record, sizeof(preset_catalog));
+    if (preset_catalog.count > PRESET_COUNT) memset(&preset_catalog, 0, sizeof(preset_catalog));
+}
+
+static bool clear_preset_catalog(uint8_t slot) {
+    if (!preset_storage || slot >= capacity) return true;
+    memset(&preset_catalog, 0, sizeof(preset_catalog));
+    const bool success = write_journal(&preset_journals[slot], PRESET_FORMAT, &preset_catalog, sizeof(preset_catalog));
+    load_preset_catalog(selected.active);
+    return success;
+}
+
 bool pcilabs_profiles_enabled(void) {
     return capacity != 0;
+}
+
+bool pcilabs_profiles_presets_enabled(void) {
+    return preset_storage;
 }
 
 bool pcilabs_profiles_accept_settings(void) {
@@ -261,6 +341,9 @@ static void restore(const profile_settings_t *settings) {
     pcilabs_profile_lighting_restore(settings->lighting);
 #endif
     rgb_matrix_config = settings->rgb;
+    if (capacity && selected.active < capacity && (selected.rgb_override_mask & (1U << selected.active))) {
+        rgb_matrix_config = selected.rgb_overrides[selected.active];
+    }
     if (rgb_matrix_config.enable) rgb_matrix_mode_noeeprom(rgb_matrix_config.mode);
 }
 
@@ -308,7 +391,14 @@ static void capture_active(void) {
         for (uint8_t col = 0; col < MATRIX_COLS; ++col) current->keys[row][col].switch_type = saved->keys[row][col].switch_type;
     }
 #endif
-    dirty = memcmp(current, saved, sizeof(*current)) != 0;
+    const rgb_config_t *saved_rgb = (selected.rgb_override_mask & (1U << slot))
+                                        ? &selected.rgb_overrides[slot]
+                                        : &saved->rgb;
+    const size_t rgb_offset = offsetof(profile_settings_t, rgb);
+    const size_t rgb_end = rgb_offset + sizeof(current->rgb);
+    dirty = memcmp(current, saved, rgb_offset) != 0 ||
+            memcmp((const uint8_t *)current + rgb_end, (const uint8_t *)saved + rgb_end, sizeof(*current) - rgb_end) != 0 ||
+            memcmp(&current->rgb, saved_rgb, sizeof(current->rgb)) != 0;
 #ifdef PCILABS_ADVANCED_KEYS
     if (((const record_header_t *)address(slot_journals[slot].offset))->format == SLOT_FORMAT_V2) {
         dirty |= active_profile.advanced.count != 0 || active_profile.advanced.tick_rate != 0;
@@ -324,13 +414,48 @@ static bool save_device(const profile_device_t *value) {
     return true;
 }
 
+void pcilabs_profiles_rgb_changed(void) {
+    if (!capacity || selected.active >= capacity) return;
+
+    const uint8_t slot = selected.active;
+    profile_device_t next = selected;
+    next.rgb_override_mask |= 1U << slot;
+    next.rgb_overrides[slot] = rgb_matrix_config;
+    if (memcmp(&next, &selected, sizeof(next)) && !save_device(&next)) {
+        capture_active();
+        return;
+    }
+
+    active_profile.settings.rgb = rgb_matrix_config;
+    capture_active();
+}
+
 void pcilabs_profiles_init(void) {
     capacity = available_slots();
     if (!capacity) return;
 
+    memset(&selected, 0, sizeof(selected));
     selected.active = NONE;
     memset(selected.shortcuts, NONE, sizeof(selected.shortcuts));
     load_journal(&device_journal, PROFILE_START, DEVICE_FORMAT, &selected, sizeof(selected));
+    profile_device_v1_t legacy_device = {.active = NONE};
+    memset(legacy_device.shortcuts, NONE, sizeof(legacy_device.shortcuts));
+    journal_t legacy_device_journal;
+    load_journal(&legacy_device_journal, PROFILE_START, DEVICE_FORMAT_V1, &legacy_device, sizeof(legacy_device));
+    if (legacy_device_journal.offset &&
+        (!device_journal.offset || (int32_t)(legacy_device_journal.sequence - device_journal.sequence) >= 0)) {
+        memset(&selected, 0, sizeof(selected));
+        selected.active = legacy_device.active;
+        memcpy(selected.shortcuts, legacy_device.shortcuts, sizeof(selected.shortcuts));
+        device_journal = legacy_device_journal;
+        const uint32_t bank = device_journal.offset < PROFILE_START + BANK_SIZE ? PROFILE_START + BANK_SIZE : PROFILE_START;
+        if (!write_record(bank, true, DEVICE_FORMAT, device_journal.sequence + 1, &selected, sizeof(selected))) {
+            capacity = 0;
+            return;
+        }
+        device_journal.offset = bank;
+        ++device_journal.sequence;
+    }
     for (uint8_t slot = 0; slot < capacity; ++slot) {
         const uint32_t base = PROFILE_START + (slot + 1) * 2 * BANK_SIZE;
         load_journal(&slot_journals[slot], base, SLOT_FORMAT, NULL, sizeof(profile_slot_t));
@@ -341,6 +466,13 @@ void pcilabs_profiles_init(void) {
             slot_journals[slot] = legacy;
         }
 #endif
+    }
+    preset_storage = preset_storage_available();
+    if (preset_storage) {
+        for (uint8_t slot = 0; slot < capacity; ++slot) {
+            const uint32_t base = PRESET_START + slot * 2 * BANK_SIZE;
+            load_journal(&preset_journals[slot], base, PRESET_FORMAT, NULL, sizeof(preset_catalog_t));
+        }
     }
     if (!occupied(selected.active)) {
         for (uint8_t slot = 0; slot < capacity; ++slot) {
@@ -368,6 +500,9 @@ void pcilabs_profiles_init(void) {
     }
     copy_slot(selected.active, &active_profile);
     restore(&active_profile.settings);
+    active_profile.settings.rgb = rgb_matrix_config;
+    load_preset_catalog(selected.active);
+    preset_upload_active = false;
 #ifdef PCILABS_ADVANCED_KEYS
     pcilabs_advanced_load(&active_profile.advanced);
 #endif
@@ -383,9 +518,19 @@ bool pcilabs_profiles_reset(void) {
             break;
         }
     }
+    if (success && preset_storage) {
+        for (uint32_t bank = PRESET_START; bank < PRESET_END; bank += BANK_SIZE) {
+            if (!erase_bank(bank)) {
+                success = false;
+                break;
+            }
+        }
+    }
     eflStop(&EFLD1);
     if (success) {
         capacity = 0;
+        preset_storage = false;
+        preset_upload_active = false;
 #ifdef PCILABS_ADVANCED_KEYS
         pcilabs_advanced_load(NULL);
 #endif
@@ -472,6 +617,9 @@ static uint8_t activate(uint8_t slot, bool discard) {
     layer_clear();
     copy_slot(slot, &active_profile);
     restore(&active_profile.settings);
+    active_profile.settings.rgb = rgb_matrix_config;
+    load_preset_catalog(slot);
+    preset_upload_active = false;
 #ifdef PCILABS_ADVANCED_KEYS
     pcilabs_advanced_load(&active_profile.advanced);
 #endif
@@ -483,6 +631,187 @@ static uint8_t activate(uint8_t slot, bool discard) {
 
 void housekeeping_task_user(void) {
     if (requested != NONE && activate(requested, true) != BUSY) requested = NONE;
+}
+
+static bool preset_name_valid(const uint8_t *name) {
+    uint8_t length = 0;
+    while (length < PRESET_NAME_BYTES && name[length]) ++length;
+    if (!length) return false;
+    for (uint8_t i = length; i < PRESET_NAME_BYTES; ++i) if (name[i]) return false;
+
+    for (uint8_t i = 0; i < length;) {
+        const uint8_t first = name[i++];
+        if (first < 0x80) continue;
+        uint8_t trailing;
+        uint32_t codepoint;
+        if (first >= 0xC2 && first <= 0xDF) {
+            trailing = 1;
+            codepoint = first & 0x1F;
+        } else if (first >= 0xE0 && first <= 0xEF) {
+            trailing = 2;
+            codepoint = first & 0x0F;
+        } else if (first >= 0xF0 && first <= 0xF4) {
+            trailing = 3;
+            codepoint = first & 0x07;
+        } else {
+            return false;
+        }
+        if (i + trailing > length) return false;
+        for (uint8_t j = 0; j < trailing; ++j) {
+            const uint8_t next = name[i++];
+            if ((next & 0xC0) != 0x80) return false;
+            codepoint = (codepoint << 6) | (next & 0x3F);
+        }
+        if ((trailing == 1 && codepoint < 0x80) || (trailing == 2 && codepoint < 0x800) ||
+            (trailing == 3 && codepoint < 0x10000) || codepoint > 0x10FFFF ||
+            (codepoint >= 0xD800 && codepoint <= 0xDFFF)) return false;
+    }
+    return true;
+}
+
+static void preset_reply_data(const uint8_t *request, uint8_t *reply, const uint8_t *payload, uint16_t length) {
+    const uint8_t chunk = request[8];
+    const uint8_t chunks = (length + PRESET_CHUNK_BYTES - 1) / PRESET_CHUNK_BYTES;
+    if (chunk >= chunks) {
+        reply[4] = INVALID;
+        return;
+    }
+    const uint16_t offset = chunk * PRESET_CHUNK_BYTES;
+    const uint8_t amount = MIN(PRESET_CHUNK_BYTES, length - offset);
+    reply[5] = request[6];
+    reply[6] = request[7];
+    reply[7] = chunk;
+    reply[8] = chunks;
+    const uint16_t checksum = crc16(UINT16_MAX, payload, length);
+    reply[9] = checksum;
+    reply[10] = checksum >> 8;
+    memcpy(reply + 11, payload + offset, amount);
+}
+
+void pcilabs_profiles_presets_receive(const uint8_t *data, uint8_t length) {
+    if (length != 32 || data[1] != 1) return;
+    uint8_t reply[32] = {0x16, 1, data[2], data[3]};
+    const uint8_t operation = data[3];
+    const uint8_t slot = data[6];
+    const uint8_t item = data[7];
+    const uint8_t chunk = data[8];
+    reply[5] = slot;
+    reply[6] = item;
+    reply[7] = chunk;
+
+    if (!preset_storage || !capacity || slot != selected.active || slot >= capacity ||
+        (uint16_t)(data[4] | (uint16_t)data[5] << 8) != epoch) {
+        reply[4] = STALE;
+        goto send_reply;
+    }
+    if (preset_catalog.count > PRESET_COUNT) {
+        reply[4] = INVALID;
+        goto send_reply;
+    }
+
+    switch (operation) {
+        case 0: {
+            uint8_t names[1 + PRESET_COUNT * PRESET_NAME_BYTES] = {preset_catalog.count};
+            for (uint8_t i = 0; i < preset_catalog.count; ++i) {
+                memcpy(names + 1 + i * PRESET_NAME_BYTES, preset_catalog.entries[i].name, PRESET_NAME_BYTES);
+            }
+            preset_reply_data(data, reply, names, 1 + preset_catalog.count * PRESET_NAME_BYTES);
+            break;
+        }
+        case 1:
+            if (item >= preset_catalog.count) {
+                reply[4] = INVALID;
+                break;
+            }
+            preset_reply_data(data, reply, (const uint8_t *)&preset_catalog.entries[item], PRESET_ENTRY_BYTES);
+            break;
+        case 2: {
+            const uint16_t expected_crc = data[9] | (uint16_t)data[10] << 8;
+            const uint16_t expected_length = data[11] | (uint16_t)data[12] << 8;
+            if (item != NONE || chunk || expected_length != PRESET_ENTRY_BYTES ||
+                preset_catalog.count >= PRESET_COUNT) {
+                reply[4] = INVALID;
+                break;
+            }
+            preset_upload_active = true;
+            preset_upload_slot = slot;
+            preset_upload_id = preset_catalog.count;
+            preset_upload_next_chunk = 0;
+            preset_upload_crc = expected_crc;
+            memset(preset_upload, 0, sizeof(preset_upload));
+            reply[5] = slot;
+            reply[6] = preset_upload_id;
+            reply[7] = chunk;
+            break;
+        }
+        case 3: {
+            if (!preset_upload_active || preset_upload_slot != slot || item != preset_upload_id ||
+                chunk != preset_upload_next_chunk || chunk >= (PRESET_ENTRY_BYTES + PRESET_CHUNK_BYTES - 1) / PRESET_CHUNK_BYTES) {
+                reply[4] = INVALID;
+                break;
+            }
+            const uint16_t offset = chunk * PRESET_CHUNK_BYTES;
+            const uint8_t amount = MIN(PRESET_CHUNK_BYTES, PRESET_ENTRY_BYTES - offset);
+            memcpy(preset_upload + offset, data + 9, amount);
+            ++preset_upload_next_chunk;
+            reply[5] = slot;
+            reply[6] = item;
+            reply[7] = chunk;
+            break;
+        }
+        case 4: {
+            const uint8_t expected_chunks = (PRESET_ENTRY_BYTES + PRESET_CHUNK_BYTES - 1) / PRESET_CHUNK_BYTES;
+            if (!preset_upload_active || preset_upload_slot != slot || item != preset_upload_id || chunk ||
+                preset_upload_next_chunk != expected_chunks ||
+                crc16(UINT16_MAX, preset_upload, sizeof(preset_upload)) != preset_upload_crc ||
+                !preset_name_valid(preset_upload)) {
+                reply[4] = INVALID;
+                preset_upload_active = false;
+                break;
+            }
+            if (preset_catalog.count != preset_upload_id || preset_catalog.count >= PRESET_COUNT) {
+                reply[4] = INVALID;
+                preset_upload_active = false;
+                break;
+            }
+            memcpy(&preset_catalog.entries[preset_catalog.count], preset_upload, PRESET_ENTRY_BYTES);
+            ++preset_catalog.count;
+            if (!write_journal(&preset_journals[slot], PRESET_FORMAT, &preset_catalog, sizeof(preset_catalog))) {
+                --preset_catalog.count;
+                reply[4] = STORAGE_ERROR;
+            } else {
+                reply[5] = slot;
+                reply[6] = item;
+            }
+            preset_upload_active = false;
+            break;
+        }
+        case 5:
+            if (item >= preset_catalog.count || chunk) {
+                reply[4] = INVALID;
+                break;
+            }
+            for (uint8_t i = item; i + 1 < preset_catalog.count; ++i) {
+                preset_catalog.entries[i] = preset_catalog.entries[i + 1];
+            }
+            memset(&preset_catalog.entries[--preset_catalog.count], 0, sizeof(preset_entry_t));
+            if (!write_journal(&preset_journals[slot], PRESET_FORMAT, &preset_catalog, sizeof(preset_catalog))) {
+                ++preset_catalog.count;
+                load_preset_catalog(slot);
+                reply[4] = STORAGE_ERROR;
+            } else {
+                reply[5] = slot;
+                reply[6] = item;
+                preset_upload_active = false;
+            }
+            break;
+        default:
+            reply[4] = INVALID;
+            break;
+    }
+
+send_reply:
+    raw_hid_send(reply, sizeof(reply));
 }
 
 static uint8_t mutate(const uint8_t *data) {
@@ -507,6 +836,10 @@ static uint8_t mutate(const uint8_t *data) {
                     }
                 }
             }
+            if (!clear_preset_catalog(slot)) return STORAGE_ERROR;
+            profile_device_t next = selected;
+            next.rgb_override_mask &= ~(1U << slot);
+            if (memcmp(&next, &selected, sizeof(next)) && !save_device(&next)) return STORAGE_ERROR;
             if (!save_slot(slot, &slot_buffer)) return STORAGE_ERROR;
             ++revision;
             return OK;
@@ -519,6 +852,11 @@ static uint8_t mutate(const uint8_t *data) {
             if (!dirty) return OK;
             if (!save_slot(slot, &active_profile)) return STORAGE_ERROR;
             dirty = false;
+            if (selected.rgb_override_mask & (1U << slot)) {
+                profile_device_t next = selected;
+                next.rgb_override_mask &= ~(1U << slot);
+                save_device(&next);
+            }
             return OK;
         case 5: {
             if (!occupied(slot)) return INVALID;
@@ -535,6 +873,10 @@ static uint8_t mutate(const uint8_t *data) {
             if (!occupied(slot) || slot == selected.active) return INVALID;
             memset(&slot_buffer, 0, sizeof(slot_buffer));
             if (!save_slot(slot, &slot_buffer)) return STORAGE_ERROR;
+            clear_preset_catalog(slot);
+            profile_device_t next = selected;
+            next.rgb_override_mask &= ~(1U << slot);
+            if (memcmp(&next, &selected, sizeof(next))) save_device(&next);
             ++revision;
             return OK;
         }
