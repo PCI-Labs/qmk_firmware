@@ -20,6 +20,13 @@
 #endif
 
 #include "device_protocol.inc"
+#ifdef PCILABS_GD32_LUT_CALIBRATION
+#    include "gd32_calibration.h"
+#endif
+
+#ifdef GD32_SCAN_PROFILE
+#    include "gd32_scan_profile.h"
+#endif
 
 #ifdef PCILABS_TRAVEL_TELEMETRY
 #if MATRIX_ROWS != 1
@@ -148,7 +155,7 @@ void raw_hid_send_key_rebinds(void){
     }
 }
 
-void raw_hid_send_key_config(uint8_t row_num, uint16_t row_val, key_config_t* key_config){
+void raw_hid_send_key_config(uint8_t row_num, uint16_t row_val, const key_config_t *key_config) {
     /* new report structure:
         id, row_num, row_low, row_high, switch_type, mode,
         actuation_point_low, actuation_point_high, press_sensitivity,
@@ -157,41 +164,32 @@ void raw_hid_send_key_config(uint8_t row_num, uint16_t row_val, key_config_t* ke
     uint8_t data[32] = {0};
     data[0] = RECIEVE_KEY_CONFIG;
     data[1] = row_num;
-    data[2] = (uint8_t) row_val & 255;
-    data[3] = (uint8_t) row_val >> 8;
+    data[2] = (uint8_t)row_val;
+    data[3] = (uint8_t)(row_val >> 8);
     memcpy(&data[4], key_config, EECONFIG_KEY_DATA_SIZE);
     raw_hid_send(data, 32);
 }
 
-void raw_hid_send_all_key_configs(void) {
-    for (uint8_t row = 0; row < MATRIX_ROWS; row++){
-        key_config_t unique_configs[MATRIX_COLS];
-        uint8_t unique_count = 0;
-
-        for (key_config_t* key_config_ptr = (key_config_t*)&keys[row][0].config_raw; key_config_ptr <= (key_config_t*)&keys[row][MATRIX_COLS - 1].config_raw; key_config_ptr++) {
-            bool is_unique = true;
-            for (uint8_t i = 0; i < unique_count; i++){
-                if (memcmp(key_config_ptr, &unique_configs[i], EECONFIG_KEY_DATA_SIZE) == 0){
-                    is_unique = false;
-                    break;
-                }
-            }
-            if (is_unique == true){
-                unique_configs[unique_count] = *key_config_ptr;
-                unique_count++;
-            }
-        }
-
-        for (key_config_t* key_config_ptr = &unique_configs[0]; key_config_ptr <= &unique_configs[unique_count - 1]; key_config_ptr++){
-            uint16_t row_val = 0;
-            for (uint8_t col = 0; col < MATRIX_COLS; col++){
-                if (memcmp(key_config_ptr, &keys[row][col].config_raw, EECONFIG_KEY_DATA_SIZE) == 0) {
-                    row_val |= 1 << col;
-                }
-            }
-            raw_hid_send_key_config(row, row_val, key_config_ptr);
-        }
+static void raw_hid_send_key_config_row(uint8_t row) {
+    key_config_t configs[MATRIX_COLS];
+    for (uint8_t col = 0; col < MATRIX_COLS; ++col) {
+        configs[col] = pcilabs_key_config(&keys[row][col]);
     }
+    uint16_t sent = 0;
+    for (uint8_t col = 0; col < MATRIX_COLS; ++col) {
+        const uint16_t bit = (uint16_t)1 << col;
+        if (sent & bit) continue;
+        uint16_t matching = bit;
+        for (uint8_t next = col + 1; next < MATRIX_COLS; ++next) {
+            if (!memcmp(&configs[col], &configs[next], sizeof(configs[col]))) matching |= (uint16_t)1 << next;
+        }
+        raw_hid_send_key_config(row, matching, &configs[col]);
+        sent |= matching;
+    }
+}
+
+void raw_hid_send_all_key_configs(void) {
+    for (uint8_t row = 0; row < MATRIX_ROWS; ++row) raw_hid_send_key_config_row(row);
 }
 
 #ifdef PCILABS_SAIKOU_IDENTITY
@@ -209,6 +207,18 @@ void raw_hid_receive(uint8_t *data, uint8_t length) {
 #endif
 #ifdef PCILABS_DAPBOOT_UPDATE
     if (gd32_dapboot_update_receive(data, length)) return;
+#endif
+#ifdef GD32_SCAN_PROFILE
+    if (data[0] == GD32_RGB_DIAGNOSTICS_REPORT) {
+        gd32_profile_rgb_receive(data, length);
+        return;
+    }
+#endif
+#ifdef PCILABS_GD32_LUT_CALIBRATION
+    if (data[0] == 0x17) {
+        gd32_switch_receive(data, length);
+        return;
+    }
 #endif
     if (data[0] == DEVICE_HELLO || data[0] == DEVICE_SNAPSHOT) {
         device_protocol_receive(data, length);
@@ -330,16 +340,10 @@ void raw_hid_receive(uint8_t *data, uint8_t length) {
 #ifdef PCILABS_GD32_LUT_CALIBRATION
                     new_config.switch_type = keys[row][col].switch_type;
 #endif
-                    memcpy(keys[row][col].config_raw, new_config.config_raw, EECONFIG_KEY_DATA_SIZE);
+                    pcilabs_accept_key_config(&keys[row][col], new_config);
                 }
             }
-#ifndef PCILABS_GD32_LUT_CALIBRATION
-            lut_init();
-#endif
             values_save();
-#ifndef PCILABS_GD32_LUT_CALIBRATION
-            get_sensor_offsets();
-#endif
             break;
         case RECIEVE_KEY_REBIND:;
             /* new rebind structure: id, [layer, row, col, keycode], ..., 69 {finish marker} */
@@ -358,10 +362,8 @@ void raw_hid_receive(uint8_t *data, uint8_t length) {
         case BOOTLOADER_JUMP:;
             bootloader_jump();
             break;
-        case EEPROM_RESET:;
-            if (!pcilabs_profiles_reset()) break;
-            eeconfig_init();
-            reset_keyboard();
+        case EEPROM_RESET:
+            pcilabs_reset_settings();
             break;
         case SEND_RGB_SETTINGS:;
             raw_hid_send_rgb_settings();

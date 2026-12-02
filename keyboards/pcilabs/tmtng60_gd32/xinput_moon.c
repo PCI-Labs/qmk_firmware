@@ -78,7 +78,7 @@ void pcilabs_xinput_set_targets(const uint8_t *entries, uint8_t count) {
 
 static uint16_t normalized_travel(const analog_key_t *key) {
     if (key->value <= XINPUT_AXIS_REST_DEADZONE) return 0;
-    const uint16_t range = switch_ranges[key->switch_type];
+    const uint16_t range = key->switch_travel ? key->switch_travel : 400;
     if (key->value >= range) return XINPUT_AXIS_SCALE;
     return (uint32_t)(key->value - XINPUT_AXIS_REST_DEADZONE) * XINPUT_AXIS_SCALE / (range - XINPUT_AXIS_REST_DEADZONE);
 }
@@ -87,6 +87,10 @@ static int16_t stick_value(uint16_t negative, uint16_t positive) {
     const int32_t difference = (int32_t)positive - negative;
     const int32_t range = difference < 0 ? 32768 : 32767;
     return difference * range / XINPUT_AXIS_SCALE;
+}
+
+void gd32_xinput_neutralize(void) {
+    pending_report = (xinput_report_t){.size = sizeof(pending_report)};
 }
 
 void pcilabs_xinput_update(const matrix_row_t *physical, matrix_row_t *keyboard) {
@@ -104,7 +108,7 @@ void pcilabs_xinput_update(const matrix_row_t *physical, matrix_row_t *keyboard)
         for (uint8_t col = 0; col < MATRIX_COLS; ++col) {
             const analog_key_t *key = &keys[row][col];
             const uint8_t target = key->gamepad_target;
-            if (target == XINPUT_UNASSIGNED || pcilabs_profile_shortcut_active(row, col)) continue;
+            if (target == XINPUT_UNASSIGNED || !gd32_matrix_key_ready(row, col) || pcilabs_profile_shortcut_active(row, col)) continue;
 
             const matrix_row_t bit = (matrix_row_t)1 << col;
             if (!keep_typing) keyboard[row] &= ~bit;

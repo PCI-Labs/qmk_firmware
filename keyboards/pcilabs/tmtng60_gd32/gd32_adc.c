@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "gd32_adc.h"
-#include "gd32_lighting_load.h"
+#include "gd32_scan_profile.h"
 
 #include "hal.h"
 #include "pcilabs_common/multiplexer/multiplexer.h"
@@ -49,7 +49,10 @@ static uint32_t timer_control_words[MUX_CHANNELS];
 static volatile uint32_t frame_words[2][ADC_DMA_FRAME_WORDS];
 static uint32_t frame_started_at;
 static uint32_t frame_timeout;
-static uint16_t capture_lighting_load;
+#ifdef GD32_SCAN_PROFILE
+static uint32_t frame_sample_cycles;
+#endif
+static gd32_lighting_sample_t capture_lighting;
 static uint8_t capture_buffer;
 static uint8_t timed_failures;
 static bool frame_in_progress;
@@ -89,6 +92,10 @@ static void init_timed_scanner(void) {
     const uint32_t stop_ticks = trigger_ticks + adc_sequence_ticks + DMA_GUARD_US * CPU_CYCLES_PER_US;
     const uint32_t slot_ticks = stop_ticks + DMA_GUARD_US * CPU_CYCLES_PER_US;
     frame_timeout = MUX_CHANNELS * slot_ticks + ADC_DMA_TIMEOUT_US * CPU_CYCLES_PER_US;
+#ifdef GD32_SCAN_PROFILE
+    // End of the final ADC conversion, excluding the DMA stop guard.
+    frame_sample_cycles = (MUX_CHANNELS - 1U) * slot_ticks + trigger_ticks + adc_sequence_ticks;
+#endif
 
     rccEnableTIM2(false);
     rccResetTIM2();
@@ -112,7 +119,7 @@ static void start_timed_frame(void) {
     dmaStreamEnable(adc_dma);
     dmaStreamEnable(mux_dma);
     dmaStreamEnable(stop_dma);
-    capture_lighting_load = gd32_lighting_load();
+    capture_lighting = gd32_lighting_sample();
     frame_started_at = DWT->CYCCNT;
     frame_in_progress = true;
     TIM2->DIER = TIM_DIER_UDE | TIM_DIER_CC4DE;
@@ -143,6 +150,7 @@ static bool finish_timed_frame(void) {
     adc_ready = false;
     if (++timed_failures >= TIMED_SCAN_MAX_FAILURES) {
         // Keep the keyboard usable if the timed path cannot complete on this board.
+        GD32_PROFILE_ADC_FALLBACK();
         dmaStreamFree(stop_dma);
         dmaStreamFree(mux_dma);
         mux_dma = NULL;
@@ -220,6 +228,7 @@ void gd32_adc_init(void) {
 
 #if !GD32_ADC_SYNC
     init_timed_scanner();
+    if (!mux_dma) GD32_PROFILE_ADC_FALLBACK();
 #endif
     rccEnableAPB2(RCC_APB2ENR_ADC1EN | RCC_APB2ENR_ADC2EN, false);
     adc_ready = configure_adc_pair();
@@ -262,36 +271,57 @@ static bool read_mux_address(uint8_t step, uint16_t samples[MUXES]) {
 }
 
 #if !GD32_ADC_SYNC
-static bool read_timed_frame(gd32_adc_frame_t frame, bool prefetch) {
+static bool read_timed_frame(gd32_adc_frame_t *frame, bool prefetch) {
     const bool was_prefetched = frame_in_progress;
     if (!was_prefetched) start_timed_frame();
-    if (!finish_timed_frame()) return false;
-
-    // Avoid advancing calibration with an old frame or a frame collected
-    // before the LEDs latched a different load.
-    if (was_prefetched && (DWT->CYCCNT - frame_started_at >= PREFETCH_MAX_AGE_CYCLES ||
-                           capture_lighting_load != gd32_lighting_load())) {
-        start_timed_frame();
-        if (!finish_timed_frame()) return false;
+    if (!finish_timed_frame()) {
+        GD32_PROFILE_ADC_ERROR();
+        return false;
     }
 
+    // Checking at consumption also rejects a completed prefetch from the previous scene.
+    gd32_lighting_sample_t lighting = gd32_lighting_sample();
+    if (capture_lighting.sequence != lighting.sequence) {
+        GD32_PROFILE_RGB_DROP(capture_lighting, lighting, frame_started_at, frame_started_at + frame_sample_cycles);
+        if (prefetch) start_timed_frame();
+        return false;
+    }
+    if (was_prefetched && DWT->CYCCNT - frame_started_at >= PREFETCH_MAX_AGE_CYCLES) {
+        start_timed_frame();
+        if (!finish_timed_frame()) {
+            GD32_PROFILE_ADC_ERROR();
+            return false;
+        }
+        lighting = gd32_lighting_sample();
+        if (capture_lighting.sequence != lighting.sequence) {
+            GD32_PROFILE_RGB_DROP(capture_lighting, lighting, frame_started_at, frame_started_at + frame_sample_cycles);
+            if (prefetch) start_timed_frame();
+            return false;
+        }
+    }
+
+    frame->lighting = capture_lighting;
+#ifdef GD32_SCAN_PROFILE
+    frame->started_at = frame_started_at;
+    frame->sampled_at = frame_started_at + frame_sample_cycles;
+#endif
     const volatile uint32_t *complete = frame_words[capture_buffer];
     if (prefetch) {
         capture_buffer ^= 1U;
         start_timed_frame();
     }
     for (uint8_t step = 0; step < MUX_CHANNELS; ++step) {
-        unpack_samples(frame[gd32_mux_address(step)], complete + step * ADC_WORDS_PER_ADDRESS);
+        unpack_samples(frame->samples[gd32_mux_address(step)], complete + step * ADC_WORDS_PER_ADDRESS);
     }
     return true;
 }
 #endif
 
-bool gd32_adc_read_frame(gd32_adc_frame_t frame, bool prefetch) {
-    if (adc_dma == NULL) return false;
-    if (!adc_ready) {
-        adc_ready = configure_adc_pair();
-        if (!adc_ready) return false;
+bool gd32_adc_read_frame(gd32_adc_frame_t *frame, bool prefetch) {
+    if (!adc_ready && adc_dma) adc_ready = configure_adc_pair();
+    if (!adc_dma || !adc_ready) {
+        GD32_PROFILE_ADC_ERROR();
+        return false;
     }
 
 #if GD32_ADC_SYNC
@@ -299,8 +329,23 @@ bool gd32_adc_read_frame(gd32_adc_frame_t frame, bool prefetch) {
 #else
     if (mux_dma != NULL) return read_timed_frame(frame, prefetch);
 #endif
+    frame->lighting = gd32_lighting_sample();
+#ifdef GD32_SCAN_PROFILE
+    frame->started_at = DWT->CYCCNT;
+#endif
     for (uint8_t step = 0; step < MUX_CHANNELS; ++step) {
-        if (!read_mux_address(step, frame[gd32_mux_address(step)])) return false;
+        if (!read_mux_address(step, frame->samples[gd32_mux_address(step)])) {
+            GD32_PROFILE_ADC_ERROR();
+            return false;
+        }
+    }
+#ifdef GD32_SCAN_PROFILE
+    frame->sampled_at = DWT->CYCCNT;
+#endif
+    const gd32_lighting_sample_t lighting = gd32_lighting_sample();
+    if (frame->lighting.sequence != lighting.sequence) {
+        GD32_PROFILE_RGB_DROP(frame->lighting, lighting, frame->started_at, frame->sampled_at);
+        return false;
     }
     return true;
 }

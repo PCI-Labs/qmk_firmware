@@ -8,6 +8,7 @@
 #include <string.h>
 #ifdef PCILABS_ADVANCED_KEYS
 #    include "advanced_keys.h"
+#    include "gd32_calibration.h"
 #endif
 #ifdef XINPUT_ENABLE
 #    include "xinput_moon.h"
@@ -249,8 +250,8 @@ static uint8_t available_slots(void) {
     return count;
 }
 
-static bool preset_storage_available(void) {
-    if (!capacity) return false;
+static bool preset_storage_available(uint8_t slots) {
+    if (!slots) return false;
 
     BaseFlash *flash = (BaseFlash *)&EFLD1;
     const flash_descriptor_t *descriptor = flashGetDescriptor(flash);
@@ -318,17 +319,7 @@ static void capture(profile_settings_t *settings) {
 static void restore(const profile_settings_t *settings) {
     for (uint8_t row = 0; row < MATRIX_ROWS; ++row) {
         for (uint8_t col = 0; col < MATRIX_COLS; ++col) {
-            analog_key_t *key = &keys[row][col];
-#ifdef PCILABS_GD32_LUT_CALIBRATION
-            const switch_type_t detected = key->switch_type;
-#endif
-            memcpy(key->config_raw, settings->keys[row][col].config_raw, EECONFIG_KEY_DATA_SIZE);
-            key->mode = pcilabs_base_mode(key->mode);
-#ifdef PCILABS_GD32_LUT_CALIBRATION
-            key->switch_type = detected;
-#endif
-            key->extremum = key->value;
-            key->in_cda_zone = false;
+            pcilabs_restore_key_config(&keys[row][col], settings->keys[row][col]);
         }
     }
 #ifndef PCILABS_GD32_LUT_CALIBRATION
@@ -396,9 +387,23 @@ static void capture_active(void) {
                                         : &saved->rgb;
     const size_t rgb_offset = offsetof(profile_settings_t, rgb);
     const size_t rgb_end = rgb_offset + sizeof(current->rgb);
-    dirty = memcmp(current, saved, rgb_offset) != 0 ||
+    const size_t keymap_offset = offsetof(profile_settings_t, keymap);
+    dirty = memcmp((const uint8_t *)current + keymap_offset, (const uint8_t *)saved + keymap_offset, rgb_offset - keymap_offset) != 0 ||
             memcmp((const uint8_t *)current + rgb_end, (const uint8_t *)saved + rgb_end, sizeof(*current) - rgb_end) != 0 ||
             memcmp(&current->rgb, saved_rgb, sizeof(current->rgb)) != 0;
+    for (uint8_t row = 0; row < MATRIX_ROWS && !dirty; ++row) {
+        for (uint8_t col = 0; col < MATRIX_COLS && !dirty; ++col) {
+            key_config_t previous = saved->keys[row][col];
+            key_config_t next = current->keys[row][col];
+#ifdef PCILABS_GD32_LUT_CALIBRATION
+            const analog_key_t *key = &keys[row][col];
+            next.switch_type = previous.switch_type = key->lut ? key->switch_type : KS_20;
+#endif
+            pcilabs_normalize_key_config(&previous);
+            pcilabs_normalize_key_config(&next);
+            dirty = memcmp(&previous, &next, sizeof(next)) != 0;
+        }
+    }
 #ifdef PCILABS_ADVANCED_KEYS
     if (((const record_header_t *)address(slot_journals[slot].offset))->format == SLOT_FORMAT_V2) {
         dirty |= active_profile.advanced.count != 0 || active_profile.advanced.tick_rate != 0;
@@ -467,7 +472,7 @@ void pcilabs_profiles_init(void) {
         }
 #endif
     }
-    preset_storage = preset_storage_available();
+    preset_storage = preset_storage_available(capacity);
     if (preset_storage) {
         for (uint8_t slot = 0; slot < capacity; ++slot) {
             const uint32_t base = PRESET_START + slot * 2 * BANK_SIZE;
@@ -508,24 +513,23 @@ void pcilabs_profiles_init(void) {
 #endif
 }
 
+static bool erase_profile_range(uint32_t start, uint32_t end) {
+    for (uint32_t bank = start; bank < end; bank += BANK_SIZE) {
+        const void *data = address(bank);
+        if (is_erased(data, BANK_SIZE)) continue;
+        if (!erase_bank(bank) || !is_erased(data, BANK_SIZE)) return false;
+    }
+    return true;
+}
+
 bool pcilabs_profiles_reset(void) {
-    if (!capacity) return true;
+    // A previous storage error can disable profiles in RAM while journals remain on flash.
+    const uint8_t slots = available_slots();
+    if (!slots) return true;
+    const bool erase_presets = preset_storage_available(slots);
     if (eflStart(&EFLD1, NULL) != HAL_RET_SUCCESS) return false;
-    bool success = true;
-    for (uint32_t bank = PROFILE_START; bank < PROFILE_START + (capacity + 1) * 2 * BANK_SIZE; bank += BANK_SIZE) {
-        if (!erase_bank(bank)) {
-            success = false;
-            break;
-        }
-    }
-    if (success && preset_storage) {
-        for (uint32_t bank = PRESET_START; bank < PRESET_END; bank += BANK_SIZE) {
-            if (!erase_bank(bank)) {
-                success = false;
-                break;
-            }
-        }
-    }
+    const bool success = erase_profile_range(PROFILE_START, PROFILE_START + (slots + 1) * 2 * BANK_SIZE) &&
+                         (!erase_presets || erase_profile_range(PRESET_START, PRESET_END));
     eflStop(&EFLD1);
     if (success) {
         capacity = 0;
@@ -591,7 +595,7 @@ bool pcilabs_profile_key_event(uint16_t keycode, bool pressed) {
 
 static bool keys_released(void) {
 #ifdef PCILABS_ADVANCED_KEYS
-    if (!pcilabs_advanced_physical_released()) return false;
+    if (!pcilabs_advanced_physical_released() || !gd32_matrix_at_rest()) return false;
 #endif
     for (uint8_t row = 0; row < MATRIX_ROWS; ++row) if (matrix_get_row(row)) return false;
     return true;
@@ -624,6 +628,9 @@ static uint8_t activate(uint8_t slot, bool discard) {
     pcilabs_advanced_load(&active_profile.advanced);
 #endif
     dirty = false;
+#ifdef PCILABS_GD32_LUT_CALIBRATION
+    gd32_switch_cancel();
+#endif
     ++epoch;
     writer_armed = false;
     return OK;

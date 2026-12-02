@@ -56,8 +56,11 @@ bool matrix_scan_custom(matrix_row_t current_matrix[]) {
             analog_key_t *key = &keys[current_row][current_col];
             key->raw = analogReadPin(matrix_pins[current_row][current_col]);
             SMA_filter(key);
-            key->value = (*key->lut)[key->offset + key->raw];
-            matrix_read_mode_array[key->mode](&previous_matrix[current_row], current_col, key);
+            const int32_t index = key->offset + key->raw;
+            key->value = (*key->lut)[MAX(0, MIN(index, LUT_VALUE_COUNT - 1))];
+            const bool down = pcilabs_scan_key(key, key->value * RT_DEPTH_SCALE, true);
+            pcilabs_set_matrix_key(&previous_matrix[current_row], current_col, down);
+            pcilabs_apply_key_config_at_rest(key);
 #ifdef PCILABS_LAYERED_LIGHTING
             pcilabs_lighting_track_key(current_row, current_col, (previous_matrix[current_row] >> current_col) & 1, key->value);
 #endif

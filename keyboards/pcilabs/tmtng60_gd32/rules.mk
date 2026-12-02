@@ -19,6 +19,7 @@ SRC += keyboards/pcilabs/pcilabs_common/dapboot/bootloader.c
 SRC += pcilabs_common/lut.c \
        pcilabs_common/sma.c \
        pcilabs_common/scanfunctions.c \
+       pcilabs_common/rapid_trigger.c \
        pcilabs_common/pcilabs_common.c \
        pcilabs_common/profiles.c \
        pcilabs_common/rawhid.c \
@@ -32,7 +33,7 @@ NO_USB_STARTUP_CHECK = no
 WEAR_LEVELING_DRIVER = embedded_flash
 CUSTOM_MATRIX = lite
 RGB_MATRIX_CUSTOM_KB = yes
-OPT = 2
+OPT = 3
 CFLAGS += -fplan9-extensions
 
 ifeq ($(GD32_SCAN_PROFILE),1)

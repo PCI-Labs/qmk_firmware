@@ -103,18 +103,18 @@ static void device_capture_snapshot(uint8_t token) {
 #endif
     for (uint8_t row = 0; row < MATRIX_ROWS; row++) {
         for (uint8_t col = 0; col < MATRIX_COLS; col++) {
-            const analog_key_t *key = &keys[row][col];
-            *out++ = key->switch_type;
-            *out++ = key->mode;
-            device_write_le16(out, key->actuation_point);
+            const key_config_t config = pcilabs_key_config(&keys[row][col]);
+            *out++ = config.switch_type;
+            *out++ = config.mode;
+            device_write_le16(out, config.actuation_point);
             out += 2;
-            *out++ = key->press_sensitivity;
-            *out++ = key->release_sensitivity;
-            *out++ = key->press_hysteresis;
-            *out++ = key->release_hysteresis;
-            *out++ = key->deadzone;
+            *out++ = config.press_sensitivity;
+            *out++ = config.release_sensitivity;
+            *out++ = config.press_hysteresis;
+            *out++ = config.release_hysteresis;
+            *out++ = config.deadzone;
 #ifdef XINPUT_ENABLE
-            *out++ = key->gamepad_target;
+            *out++ = config.gamepad_target;
 #else
             *out++ = 0;
 #endif
@@ -148,6 +148,9 @@ static void device_protocol_receive(const uint8_t *data, uint8_t length) {
         if (pcilabs_profiles_enabled()) response[11] |= 0x10 | 0x20;
 #endif
         if (pcilabs_profiles_presets_enabled()) response[11] |= 0x40;
+#ifdef PCILABS_GD32_LUT_CALIBRATION
+        response[11] |= 0x80;
+#endif
         response[12] = MATRIX_ROWS;
         response[13] = MATRIX_COLS;
         response[14] = DYNAMIC_KEYMAP_LAYER_COUNT;

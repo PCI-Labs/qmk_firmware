@@ -18,6 +18,8 @@ void pcilabs_advanced_clear(void);
 void pcilabs_advanced_scan(matrix_row_t *keyboard, const matrix_row_t *physical, uint32_t now);
 void pcilabs_advanced_receive(const uint8_t *data, uint8_t length, advanced_table_t *table, uint16_t epoch, bool armed);
 bool pcilabs_advanced_physical_released(void);
+bool pcilabs_advanced_input_down(uint8_t row, uint8_t col);
+bool pcilabs_advanced_input_can_rearm(uint8_t row, uint8_t col, uint16_t depth);
 bool pcilabs_advanced_code_edge(uint8_t code, bool pressed);
 void pcilabs_advanced_layer_edge(uint8_t layer, bool pressed);
 void pcilabs_advanced_reset_owners(void);

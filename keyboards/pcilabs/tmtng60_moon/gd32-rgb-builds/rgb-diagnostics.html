@@ -1,0 +1,199 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Диагностика RGB · TMTNG60 GD32</title>
+<style>
+  :root { color-scheme: light dark; font: 16px/1.55 system-ui, sans-serif; }
+  body { max-width: 44rem; margin: 3rem auto; padding: 0 1.25rem; }
+  h1 { font-size: 1.75rem; }
+  input, button { padding: .52rem .75rem; font: inherit; }
+  input { min-width: min(21rem, 75vw); }
+  label, output { display: block; margin-block: .75rem .25rem; }
+  .actions { display: flex; flex-wrap: wrap; gap: .5rem; margin-block: 1rem; }
+  pre { white-space: pre-wrap; }
+</style>
+<h1>Диагностика RGB TMTNG60 GD32</h1>
+<p>Укажи сцену и положение клавиш. Запись длится 5 секунд. Для сравнения глубины держи выбранные клавиши неподвижно. Для проверки перехода RGB переключи сцену во время записи.</p>
+<label for="scene">Сцена и положение клавиш</label>
+<input id="scene" placeholder="Например, RGB выключен, все отпущены" maxlength="120">
+<div class="actions">
+  <button id="connect">Подключить GD32</button>
+  <button id="record" disabled>Записать 5 секунд</button>
+  <button id="download" disabled>Скачать CSV</button>
+</div>
+<output id="status" role="status">Подключи клавиатуру с диагностической прошивкой.</output>
+<pre id="summary"></pre>
+<script type="module">
+const SELECTOR = 0x18
+const REPORT_SIZE = 32
+const PAYLOAD_SIZE = 28
+const ROWS = 5
+const COLS = 14
+const ROW_MASKS_OFFSET = 40
+const FRAME_HEADER_SIZE = 52
+const KEY_SIZE = 8
+const KEY_COUNT = 61
+const FRAME_SIZE = FRAME_HEADER_SIZE + KEY_COUNT * KEY_SIZE
+const COUNTERS = ['adc_errors', 'rgb_overlap', 'rgb_completed_drops', 'rgb_ambiguous', 'rgb_drops']
+const COLUMNS = ['scene', 'elapsed_ms', 'frame', 'adc_start_cycles', 'adc_end_cycles', 'rgb_latch_cycles',
+    'rgb_load', 'rgb_sequence', ...COUNTERS, 'row', 'column', 'polarity', 'ready', 'down',
+    'adc', 'filtered_adc', 'zero_adc', 'depth_mm']
+
+const connect = document.querySelector('#connect')
+const record = document.querySelector('#record')
+const download = document.querySelector('#download')
+const scene = document.querySelector('#scene')
+const status = document.querySelector('#status')
+const summary = document.querySelector('#summary')
+const records = []
+let device
+let token = 0
+let recording = false
+
+function exchange(target, selector, requestToken, chunk = 0) {
+  const request = new Uint8Array(REPORT_SIZE)
+  request.set([selector, 1, requestToken, chunk])
+  return new Promise((resolve, reject) => {
+    function finish(error, bytes) {
+      clearTimeout(timeout)
+      target.removeEventListener('inputreport', receive)
+      if (error) reject(error)
+      else resolve(bytes)
+    }
+    function receive(event) {
+      const data = event.data
+      if (event.reportId !== 0 || data.byteLength !== REPORT_SIZE || data.getUint8(0) !== selector ||
+          data.getUint8(1) !== 1 || data.getUint8(2) !== requestToken ||
+          (selector === SELECTOR && data.getUint8(3) !== chunk)) return
+      finish(null, new Uint8Array(data.buffer, data.byteOffset, data.byteLength).slice())
+    }
+    const timeout = setTimeout(() => finish(new Error('Клавиатура не ответила на диагностический запрос.')), 650)
+    target.addEventListener('inputreport', receive)
+    target.sendReport(0, request).catch(finish)
+  })
+}
+
+async function readFrame(target) {
+  const frame = new Uint8Array(FRAME_SIZE)
+  const requestToken = ++token & 255
+  for (let offset = 0; offset < FRAME_SIZE; offset += PAYLOAD_SIZE) {
+    const reply = await exchange(target, SELECTOR, requestToken, offset / PAYLOAD_SIZE)
+    frame.set(reply.subarray(4, 4 + Math.min(PAYLOAD_SIZE, FRAME_SIZE - offset)), offset)
+  }
+  return new DataView(frame.buffer)
+}
+
+function readRows(frame, label, elapsed) {
+  const u16 = offset => frame.getUint16(offset, true)
+  const u32 = offset => frame.getUint32(offset, true)
+  const counters = COUNTERS.map((_, i) => u32(20 + i * 4))
+  const prefix = [label, Math.round(elapsed), u32(0), u32(4), u32(8), u32(12), u16(16), u16(18), ...counters]
+  const keys = []
+  let offset = FRAME_HEADER_SIZE
+  for (let row = 0; row < ROWS; row++) {
+    const sensors = u16(ROW_MASKS_OFFSET + row * 2)
+    for (let col = 0; col < COLS; col++) {
+      if (!(sensors & (1 << col))) continue
+      if (offset >= FRAME_SIZE) throw new Error('Получена неверная карта датчиков.')
+      const adc = u16(offset)
+      const zero = u16(offset + 4) / 8
+      const polarity = zero === 0 ? '?' : adc & 0x1000 ? 'KS-20' : 'Latenpow'
+      keys.push([...prefix, row + 1, col + 1, polarity, Boolean(adc & 0x4000), Boolean(adc & 0x2000),
+        adc & 0x0fff, u16(offset + 2), zero, u16(offset + 6) / 800])
+      offset += KEY_SIZE
+    }
+  }
+  if (keys.length !== KEY_COUNT) throw new Error('Получена неполная карта датчиков.')
+  return { keys, counters, id: u32(0) }
+}
+
+async function connectKeyboard() {
+  if (!navigator.hid) throw new Error('Открой эту страницу в актуальном Chrome или Edge через localhost.')
+  const [selected] = await navigator.hid.requestDevice({
+    filters: [{ vendorId: 0x0727, productId: 0x0727, usagePage: 0xff60, usage: 0x61 }]
+  })
+  if (!selected) return
+  if (!selected.opened) await selected.open()
+  const hello = await exchange(selected, 0x12, ++token & 255)
+  if (hello[3] !== 2 || hello[12] !== ROWS || hello[13] !== COLS) {
+    throw new Error('Выбрана клавиатура с другой платой или матрицей.')
+  }
+  const snapshot = readRows(await readFrame(selected), '', 0)
+  if (!snapshot.id) throw new Error('Клавиатура ещё не вернула снимок датчиков.')
+  device = selected
+  record.disabled = false
+  status.value = 'GD32 подключена. Можно записывать замеры.'
+}
+
+async function recordScene() {
+  const label = scene.value.trim()
+  if (!label) {
+    status.value = 'Введи сцену и положение клавиш.'
+    scene.focus()
+    return
+  }
+  const target = device
+  recording = true
+  summary.textContent = ''
+  connect.disabled = record.disabled = true
+  status.value = 'Записываю «' + label + '»…'
+  const start = performance.now()
+  let first
+  let last
+  let count = 0
+  try {
+    while (performance.now() - start < 5000) {
+      const elapsed = performance.now() - start
+      const snapshot = readRows(await readFrame(target), label, elapsed)
+      if (!snapshot.id) throw new Error('Клавиатура ещё не вернула снимок датчиков.')
+      first ??= snapshot
+      if (snapshot.id !== last?.id) {
+        records.push(...snapshot.keys)
+        last = snapshot
+        count++
+      }
+      await new Promise(resolve => setTimeout(resolve, 80))
+    }
+    const changes = last.counters.map((value, i) => (value - first.counters[i]) >>> 0)
+    summary.textContent = [
+      'Ошибки АЦП: ' + changes[0],
+      'Захваты во время смены RGB: ' + changes[1],
+      'Завершённые кадры, отброшенные при чтении: ' + changes[2],
+      'Кадры с неоднозначным временем смены RGB: ' + changes[3],
+      'Всего кадров, отброшенных при смене RGB: ' + changes[4]
+    ].join('\n')
+    status.value = 'Сохранено снимков: ' + count + '. Можно добавить следующую сцену.'
+  } finally {
+    recording = false
+    connect.disabled = false
+    record.disabled = !device?.opened
+    download.disabled = records.length === 0
+  }
+}
+
+function downloadCsv() {
+  const encode = value => '"' + String(value).replaceAll('"', '""') + '"'
+  const csv = [COLUMNS, ...records].map(row => row.map(encode).join(',')).join('\r\n')
+  const url = URL.createObjectURL(new Blob(['\ufeff', csv], { type: 'text/csv;charset=utf-8' }))
+  const link = document.createElement('a')
+  link.href = url
+  link.download = 'tmtng60-gd32-rgb-' + new Date().toISOString().replaceAll(':', '-') + '.csv'
+  link.click()
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
+}
+
+connect.addEventListener('click', async () => {
+  connect.disabled = true
+  try { await connectKeyboard() } catch (error) { status.value = error.message } finally { connect.disabled = false }
+})
+record.addEventListener('click', () => recordScene().catch(error => { status.value = error.message }))
+download.addEventListener('click', downloadCsv)
+navigator.hid?.addEventListener('disconnect', event => {
+  if (event.device !== device) return
+  device = undefined
+  record.disabled = true
+  if (!recording) status.value = 'Клавиатура отключена.'
+})
+</script>
+</html>

@@ -36,10 +36,25 @@ static bool transmitting;
 static bool pending;
 static bool recovering;
 static uint32_t error_at;
-static volatile uint16_t latched_load;
+static volatile uint32_t latched_frame;
+#ifdef GD32_SCAN_PROFILE
+static volatile uint32_t latched_at;
+#endif
 
-uint16_t gd32_lighting_load(void) {
-    return latched_load;
+gd32_lighting_sample_t gd32_lighting_sample(void) {
+#ifdef GD32_SCAN_PROFILE
+    uint32_t frame;
+    uint32_t timestamp;
+    // Both values are published by the same DMA interrupt.
+    do {
+        frame = latched_frame;
+        timestamp = latched_at;
+    } while (frame != latched_frame);
+    return (gd32_lighting_sample_t){.sequence = frame >> 16, .load = (uint16_t)frame, .latched_at = timestamp};
+#else
+    const uint32_t frame = latched_frame;
+    return (gd32_lighting_sample_t){.sequence = frame >> 16, .load = (uint16_t)frame};
+#endif
 }
 
 static void start_frame_i(uint8_t index) {
@@ -79,7 +94,11 @@ static void led_dma_complete(void *arg, uint32_t flags) {
         recovering = true;
         error_at = DWT->CYCCNT;
     } else {
-        latched_load = frames[active_buffer].load;
+        const uint32_t sequence = (latched_frame >> 16) + 1;
+#ifdef GD32_SCAN_PROFILE
+        latched_at = DWT->CYCCNT;
+#endif
+        latched_frame = (sequence << 16) | frames[active_buffer].load;
         if (pending) start_frame_i(active_buffer ^ 1U);
     }
     osalSysUnlockFromISR();

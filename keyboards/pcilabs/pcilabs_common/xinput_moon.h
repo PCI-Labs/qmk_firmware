@@ -9,6 +9,9 @@
 #define PCILABS_XINPUT_EEPROM_TAG 0xA0
 #define PCILABS_XINPUT_LAST_TARGET 26
 
+#ifdef PCILABS_GD32_LUT_CALIBRATION
+void gd32_xinput_neutralize(void);
+#endif
 uint8_t pcilabs_xinput_mode(void);
 void pcilabs_xinput_load_mode(uint8_t mode);
 void pcilabs_xinput_set_mode(uint8_t mode);

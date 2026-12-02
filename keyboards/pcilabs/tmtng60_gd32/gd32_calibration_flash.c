@@ -12,6 +12,7 @@ enum {
     REST_PAGE_SECOND = 0x3E000,
     REST_MAGIC = 0x475A4552,
     REST_VERSION = 1,
+    SWITCH_EXTENSION_MAGIC = 0x53574331,
     REST_COMMITTED = 0x51A9,
 };
 
@@ -28,6 +29,14 @@ typedef struct {
     uint16_t commit;
 } rest_record_t;
 
+typedef struct {
+    uint32_t magic;
+    gd32_switch_table_t settings;
+    uint32_t checksum;
+} switch_extension_t;
+
+_Static_assert(sizeof(gd32_switch_setup_t) == 4, "Unexpected switch settings size");
+_Static_assert(sizeof(rest_record_t) + sizeof(switch_extension_t) <= REST_PAGE_SIZE, "Switch settings exceed one page");
 _Static_assert(REST_PAGE_SIZE == STM32_FLASH_SECTOR_SIZE, "Incorrect erase geometry");
 _Static_assert(REST_PAGE_SECOND + REST_PAGE_SIZE == 0x3E800, "Keep migration and settings pages free");
 _Static_assert(sizeof(gd32_rest_reference_t) == 10, "Calibration data format changed");
@@ -62,7 +71,24 @@ static bool valid_record(const rest_record_t *record) {
     return true;
 }
 
-void gd32_rest_load(gd32_rest_table_t references) {
+static bool valid_switch_extension(const rest_record_t *record, const switch_extension_t *extension) {
+    if (extension->magic != SWITCH_EXTENSION_MAGIC) return false;
+    uint32_t crc = update_checksum(UINT32_MAX, &record->header, sizeof(record->header));
+    crc = ~update_checksum(crc, extension, offsetof(switch_extension_t, checksum));
+    if (crc != extension->checksum) return false;
+    for (uint8_t row = 0; row < MATRIX_ROWS; ++row) {
+        for (uint8_t col = 0; col < MATRIX_COLS; ++col) {
+            const gd32_switch_setup_t setup = extension->settings[row][col];
+            const gd32_rest_reference_t rest = record->references[row][col];
+            if (setup.travel > 2 || setup.polarity > 2 || setup.span > GD32_SWITCH_MAX_SPAN ||
+                (setup.span && (!rest.rest[0].adc || setup.span < GD32_SWITCH_MIN_SPAN)) ||
+                (setup.polarity && (!rest.rest[0].adc || setup.polarity != rest.type + 1))) return false;
+        }
+    }
+    return true;
+}
+
+void gd32_rest_load(gd32_rest_table_t references, gd32_switch_table_t settings) {
     BaseFlash *flash = (BaseFlash *)&EFLD1;
     const rest_record_t *first = flashGetOffsetAddress(flash, REST_PAGE_FIRST);
     const rest_record_t *second = flashGetOffsetAddress(flash, REST_PAGE_SECOND);
@@ -75,9 +101,11 @@ void gd32_rest_load(gd32_rest_table_t references) {
     active_page = use_second ? REST_PAGE_SECOND : REST_PAGE_FIRST;
     generation = latest->header.generation;
     memcpy(references, latest->references, sizeof(latest->references));
+    const switch_extension_t *extension = (const void *)((const uint8_t *)latest + sizeof(*latest));
+    if (valid_switch_extension(latest, extension)) memcpy(settings, extension->settings, sizeof(extension->settings));
 }
 
-bool gd32_rest_save(const gd32_rest_table_t references) {
+bool gd32_rest_save(const gd32_rest_table_t references, const gd32_switch_table_t settings) {
     BaseFlash *flash = (BaseFlash *)&EFLD1;
     const uint32_t page = active_page == REST_PAGE_FIRST ? REST_PAGE_SECOND : REST_PAGE_FIRST;
     const rest_record_t *written = flashGetOffsetAddress(flash, page);
@@ -85,6 +113,12 @@ bool gd32_rest_save(const gd32_rest_table_t references) {
     uint32_t crc = update_checksum(UINT32_MAX, &header, sizeof(header));
     crc = ~update_checksum(crc, references, sizeof(gd32_rest_table_t));
     const uint16_t commit = REST_COMMITTED;
+    const uint32_t extension_magic = SWITCH_EXTENSION_MAGIC;
+    uint32_t extension_crc = update_checksum(UINT32_MAX, &header, sizeof(header));
+    extension_crc = update_checksum(extension_crc, &extension_magic, sizeof(extension_magic));
+    extension_crc = ~update_checksum(extension_crc, settings, sizeof(gd32_switch_table_t));
+    const uint32_t extension_offset = page + sizeof(*written);
+    const switch_extension_t *extension = flashGetOffsetAddress(flash, extension_offset);
 
     if (eflStart(&EFLD1, NULL) != HAL_RET_SUCCESS) return false;
 
@@ -99,6 +133,10 @@ bool gd32_rest_save(const gd32_rest_table_t references) {
                                       (const uint8_t *)&crc) == FLASH_NO_ERROR &&
                          ~update_checksum(UINT32_MAX, written, offsetof(rest_record_t, checksum)) == crc &&
                          written->checksum == crc &&
+                         flashProgram(flash, extension_offset, sizeof(extension_magic), (const uint8_t *)&extension_magic) == FLASH_NO_ERROR &&
+                         flashProgram(flash, extension_offset + offsetof(switch_extension_t, settings), sizeof(gd32_switch_table_t), (const uint8_t *)settings) == FLASH_NO_ERROR &&
+                         flashProgram(flash, extension_offset + offsetof(switch_extension_t, checksum), sizeof(extension_crc), (const uint8_t *)&extension_crc) == FLASH_NO_ERROR &&
+                         valid_switch_extension(written, extension) &&
                          flashProgram(flash, page + offsetof(rest_record_t, commit), sizeof(commit),
                                       (const uint8_t *)&commit) == FLASH_NO_ERROR &&
                          written->commit == REST_COMMITTED;

@@ -36,22 +36,26 @@ bool gd32_rest_reference_valid(const gd32_rest_reference_t *reference) {
     const gd32_rest_point_t first = reference->rest[0];
     const gd32_rest_point_t second = reference->rest[1];
     if (!first.adc) return !second.adc;
-    if (reference->type > KS_20 || !plausible(first.adc, reference->type) || first.load > GD32_LED_LOAD_ONE) return false;
+    if (reference->type > KS_20 || first.adc >= 4095 || first.load > GD32_LED_LOAD_ONE) return false;
     if (!second.adc) return true;
-    return plausible(second.adc, reference->type) && second.load <= GD32_LED_LOAD_ONE &&
+    return second.adc < 4095 && second.load <= GD32_LED_LOAD_ONE &&
            !within(difference(second.load, first.load), REST_ANCHOR_SPACING - 1) &&
            within(difference(second.adc, first.adc), REST_LIMIT_ADC);
 }
 
-static uint16_t reference_zero(const gd32_rest_reference_t *reference, uint16_t load) {
+static uint16_t reference_zero(const gd32_rest_reference_t *reference, uint16_t load, int scale) {
     const gd32_rest_point_t first = reference->rest[0];
     const gd32_rest_point_t second = reference->rest[1];
-    if (!second.adc) return first.adc;
+    if (!second.adc) return first.adc * scale;
     const int span = difference(second.load, first.load);
     const int offset = difference(load, first.load);
-    if ((span > 0 && offset <= 0) || (span < 0 && offset >= 0)) return first.adc;
-    if ((span > 0 && offset >= span) || (span < 0 && offset <= span)) return second.adc;
-    return first.adc + difference(second.adc, first.adc) * offset / span;
+    if ((span > 0 && offset <= 0) || (span < 0 && offset >= 0)) return first.adc * scale;
+    if ((span > 0 && offset >= span) || (span < 0 && offset <= span)) return second.adc * scale;
+    return first.adc * scale + difference(second.adc, first.adc) * scale * offset / span;
+}
+
+uint16_t gd32_rest_zero_scaled(const gd32_rest_reference_t *reference, uint16_t load) {
+    return reference_zero(reference, load, RT_DEPTH_SCALE);
 }
 
 void gd32_rest_interrupt(gd32_rest_tracker_t *tracker) {
@@ -130,7 +134,7 @@ static bool update_reference(gd32_rest_reference_t *reference, gd32_rest_point_t
 
         // Keep the calibration load of this anchor. Move its ADC value by
         // the measured error at the endpoint's actual load.
-        replacement.rest[index].adc += difference(endpoint.adc, reference_zero(reference, endpoint.load));
+        replacement.rest[index].adc += difference(endpoint.adc, reference_zero(reference, endpoint.load, 1));
     }
 
     if (!gd32_rest_reference_valid(&replacement)) return false;
@@ -154,7 +158,7 @@ static bool observe_release(gd32_rest_tracker_t *tracker, gd32_rest_reference_t 
         !repeats) return false;
 
     const bool changed = update_reference(reference, endpoint);
-    *base = reference_zero(reference, endpoint.load);
+    *base = reference_zero(reference, endpoint.load, 1);
     tracker->trim = difference(endpoint.adc, *base);
     return changed;
 }
@@ -167,7 +171,7 @@ bool gd32_rest_observe(gd32_rest_tracker_t *tracker, gd32_rest_reference_t *refe
     }
 
     tracker->type = reference->type;
-    int base = reference_zero(reference, load);
+    int base = reference_zero(reference, load, 1);
     const int excursion = signed_travel(difference(adc, base), tracker->type);
     // Both polarities increase as the switch travels down. Offset by one
     // so that zero can represent an unset starting position.

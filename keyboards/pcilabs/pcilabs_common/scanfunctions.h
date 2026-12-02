@@ -1,29 +1,32 @@
-/*
-Copyright 2023 RephlexZero (@RephlexZero)
-Copyright 2024 Mkass420 (@Mkass420)
-SPDX-License-Identifier: GPL-2.0-or-later
-*/
+// SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
+
 #include "analogkeys.h"
-#include <stdint.h>
 #include "quantum.h"
-
-void update_extremum(analog_key_t *key);
-
-void register_key(matrix_row_t *current_row, uint8_t current_col);
-
-void deregister_key(matrix_row_t *current_row, uint8_t current_col);
 
 #ifndef PCILABS_GD32_LUT_CALIBRATION
 void get_sensor_offsets(void);
 #endif
-
-void matrix_read_cols_dynamic_actuation(matrix_row_t *current_row, uint8_t current_col, analog_key_t *key);
-
-void matrix_read_cols_continuous_dynamic_actuation(matrix_row_t *current_row, uint8_t current_col, analog_key_t *key);
-
-void matrix_read_cols_static_actuation(matrix_row_t *current_row, uint8_t current_col, analog_key_t *key);
-
 void lut_init(void);
 
-extern void (*matrix_read_mode_array[7])(matrix_row_t*, uint8_t, analog_key_t*); // 3 bits for modes
+key_config_t pcilabs_key_config(const analog_key_t *key);
+key_config_t pcilabs_effective_key_config(const analog_key_t *key);
+void pcilabs_normalize_key_config(key_config_t *config);
+void pcilabs_accept_key_config(analog_key_t *key, key_config_t config);
+void pcilabs_restore_key_config(analog_key_t *key, key_config_t config);
+
+static inline uint16_t pcilabs_switch_limit(const analog_key_t *key, key_config_t config) {
+#ifdef PCILABS_GD32_LUT_CALIBRATION
+    (void)config;
+    return key->switch_travel ? key->switch_travel : 400;
+#else
+    (void)key;
+    return switch_ranges[config.switch_type];
+#endif
+}
+
+bool pcilabs_actuate(key_config_t config, rapid_trigger_state_t *state, bool down, uint16_t depth, uint16_t value, uint16_t range);
+bool pcilabs_scan_key(analog_key_t *key, uint16_t depth, bool enabled);
+bool pcilabs_key_can_rearm(key_config_t config, uint16_t depth, uint16_t range);
+void pcilabs_apply_key_config_at_rest(analog_key_t *key);
+void pcilabs_set_matrix_key(matrix_row_t *row, uint8_t col, bool down);

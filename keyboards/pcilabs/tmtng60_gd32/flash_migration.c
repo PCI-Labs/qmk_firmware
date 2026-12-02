@@ -43,6 +43,20 @@ static bool copy_page(BaseFlash *flash, flash_offset_t destination, flash_offset
            memcmp(copy, original, size) == 0;
 }
 
+bool gd32_skip_settings_migration(void) {
+    BaseFlash *flash = (BaseFlash *)&EFLD1;
+    const uint32_t offset = MIGRATION_OFFSET + sizeof(uint16_t);
+    const volatile uint16_t *complete = flashGetOffsetAddress(flash, offset);
+    if (*complete != UINT16_MAX) return true;
+
+    if (eflStart(&EFLD1, NULL) != HAL_RET_SUCCESS) return false;
+    const uint16_t mark = MIGRATION_COMPLETE;
+    const bool saved = flashProgram(flash, offset, sizeof(mark), (const uint8_t *)&mark) == FLASH_NO_ERROR &&
+                       *complete == mark;
+    eflStop(&EFLD1);
+    return saved;
+}
+
 static bool migrate_settings(void) {
     BaseFlash *flash = (BaseFlash *)&EFLD1;
     const volatile uint16_t *state = (const volatile uint16_t *)flashGetOffsetAddress(flash, MIGRATION_OFFSET);

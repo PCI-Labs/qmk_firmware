@@ -21,6 +21,7 @@
 #include "print.h"
 #include "rawhid.h"
 #include "profiles.h"
+#include "pcilabs_common.h"
 #ifdef XINPUT_ENABLE
 #    include "xinput_moon.h"
 #endif
@@ -37,6 +38,7 @@ extern lut_t              luts[];
 #ifdef RGB_MATRIX_CUSTOM_KB
 void pcilabs_load_key_rgb_colors(void);
 void pcilabs_reset_key_rgb_colors(void);
+bool pcilabs_erase_lighting_settings(void);
 #endif
 
 extern uint16_t PROGMEM keymaps[][MATRIX_ROWS][MATRIX_COLS];
@@ -176,14 +178,9 @@ void values_save(void) {
 }
 
 static void load_key_config(analog_key_t *key, const uint8_t config_raw[EECONFIG_KEY_DATA_SIZE]) {
-#ifdef PCILABS_GD32_LUT_CALIBRATION
-    const switch_type_t detected_switch = key->switch_type;
-#endif
-    memcpy(key->config_raw, config_raw, EECONFIG_KEY_DATA_SIZE);
-    key->mode = pcilabs_base_mode(key->mode);
-#ifdef PCILABS_GD32_LUT_CALIBRATION
-    key->switch_type = detected_switch;
-#endif
+    key_config_t config;
+    memcpy(config.config_raw, config_raw, sizeof(config));
+    pcilabs_restore_key_config(key, config);
 }
 
 void eeconfig_init_kb() {
@@ -201,6 +198,31 @@ void eeconfig_init_kb() {
     pcilabs_reset_key_rgb_colors();
 #endif
     values_save();
+}
+
+#ifdef PCILABS_GD32_LUT_CALIBRATION
+bool gd32_skip_settings_migration(void);
+#endif
+
+void pcilabs_reset_settings(void) {
+#ifdef PCILABS_GD32_LUT_CALIBRATION
+    if (!gd32_skip_settings_migration()) {
+        uprintf("Settings reset: cannot disable legacy migration\n");
+        return;
+    }
+#endif
+#ifdef PCILABS_LAYERED_LIGHTING
+    if (!pcilabs_erase_lighting_settings()) {
+        uprintf("Settings reset: lighting erase failed\n");
+        return;
+    }
+#endif
+    if (!pcilabs_profiles_reset()) {
+        uprintf("Settings reset: profile erase failed\n");
+        return;
+    }
+    eeconfig_init();
+    soft_reset_keyboard();
 }
 
 void values_load(void) {
@@ -288,7 +310,10 @@ void keyboard_post_init_kb(void) {
 // -----------------------------------------------------------------------------
 bool process_record_user(uint16_t keycode, keyrecord_t *record) {
     if (!pcilabs_profile_key_event(keycode, record->event.pressed)) return false;
-    if (keycode == QK_CLEAR_EEPROM && record->event.pressed && !pcilabs_profiles_reset()) return false;
+    if (keycode == QK_CLEAR_EEPROM) {
+        if (record->event.pressed) pcilabs_reset_settings();
+        return false;
+    }
 #ifdef CONSOLE_ENABLE
     uprintf("KL: kc: 0x%04X, col: %2u, row: %2u, pressed: %u, time: %5u, int: %u, count: %u\n",
             keycode,

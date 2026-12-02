@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "advanced_keys.h"
+#include "gd32_calibration.h"
 #include "pcilabs_common/analogkeys.h"
 #include "pcilabs_common/profiles.h"
 #include "pcilabs_common/scanfunctions.h"
@@ -10,7 +11,7 @@
 
 enum {
     SOCD = 1, DKS, RAPPY, MOD_TAP, TOGGLE,
-    FREE = 0, NORMAL = 0xFE, WAIT_REST = 0xFF,
+    FREE = 0, WAIT_CRT_REST = 0xFD, NORMAL = 0xFE, WAIT_REST = 0xFF,
     KEY_COUNT = 65, REST_DEPTH = 15, RAPPY_MARGIN = 5,
     TOGGLE_TERM = 200, PULSE_MS = 2,
     DKS_HYSTERESIS = 5, DKS_QUEUE_SIZE = 8,
@@ -24,7 +25,9 @@ enum {
 _Static_assert(sizeof(advanced_table_t) == ADVANCED_TABLE_SIZE, "Invalid advanced table layout");
 
 static const uint8_t row_starts[] = {0, 14, 28, 41, 53, KEY_COUNT};
+static advanced_table_t applied_table;
 static const advanced_table_t *active;
+static const advanced_table_t *pending_table;
 static uint8_t assigned[DYNAMIC_KEYMAP_LAYER_COUNT][KEY_COUNT];
 static uint8_t routes[KEY_COUNT];
 static uint16_t locked_codes[KEY_COUNT];
@@ -53,8 +56,7 @@ typedef struct {
 
 typedef struct {
     output_t output[4];
-    uint16_t extremum[2];
-    bool cda[2];
+    rapid_trigger_state_t rt[2];
     uint8_t pair_inputs;
     uint8_t pair_output;
     uint8_t last_pressed;
@@ -136,8 +138,9 @@ static bool table_valid(const advanced_table_t *table) {
         if (pair_mode(mode)) {
             if ((mode == SOCD && entry[4] > 7) || (mode == RAPPY && entry[4])) return false;
             for (uint8_t j = 5; j <= 10; j += 5) {
-                if (entry[j] > 2 || !le16(entry + j + 1) || le16(entry + j + 1) > 400 ||
-                    !entry[j + 3] || !entry[j + 4]) return false;
+                const uint16_t actuation = le16(entry + j + 1);
+                if (entry[j] > continuous_dynamic_actuation || actuation > 1023) return false;
+                if (entry[j] == static_actuation && (!actuation || actuation > 400)) return false;
             }
         } else if (mode == MOD_TAP) {
             const uint16_t term = le16(entry + 8);
@@ -257,18 +260,37 @@ static void clear_entry(uint8_t index) {
     *state = (runtime_t){0};
 }
 
+static bool pair_crt(uint8_t id, uint8_t route) {
+    if (!active || !route || route > active->count) return false;
+    const uint8_t *entry = active->entries[route - 1];
+    return pair_mode(entry[0]) && entry[entry[2] == id ? 5 : 10] == continuous_dynamic_actuation;
+}
+
+static bool waiting_for_rest(uint8_t route) {
+    return route == WAIT_REST || route == WAIT_CRT_REST;
+}
+
+static void wait_for_rest(uint8_t id) {
+    routes[id] = pair_crt(id, routes[id]) ? WAIT_CRT_REST : WAIT_REST;
+}
+
 void pcilabs_advanced_clear(void) {
     if (active) {
         for (uint8_t i = 0; i < active->count; ++i) clear_entry(i);
     }
     for (uint8_t i = 0; i < KEY_COUNT; ++i) {
-        if (routes[i] != FREE && routes[i] != NORMAL) routes[i] = WAIT_REST;
+        if (routes[i] != FREE && routes[i] != NORMAL && !waiting_for_rest(routes[i])) wait_for_rest(i);
     }
 }
 
 void pcilabs_advanced_load(const advanced_table_t *table) {
     pcilabs_advanced_clear();
-    active = table && table_valid(table) ? table : NULL;
+    pending_table = NULL;
+    active = NULL;
+    if (table && table_valid(table)) {
+        applied_table = *table;
+        active = &applied_table;
+    }
     memset(assigned, 0, sizeof(assigned));
     if (!active) return;
     for (uint8_t i = 0; i < active->count; ++i) {
@@ -281,7 +303,8 @@ void pcilabs_advanced_load(const advanced_table_t *table) {
 static bool keyboard_allowed(uint8_t id) {
     const keypos_t key = position(id);
     const uint8_t mode = pcilabs_xinput_mode();
-    return !(mode & PCILABS_XINPUT_ENABLED) || (mode & PCILABS_XINPUT_KEEP_TYPING) || !keys[key.row][key.col].gamepad_target;
+    return gd32_matrix_key_ready(key.row, key.col) &&
+           (!(mode & PCILABS_XINPUT_ENABLED) || (mode & PCILABS_XINPUT_KEEP_TYPING) || !keys[key.row][key.col].gamepad_target);
 }
 
 static uint8_t effective_layer(void) {
@@ -302,38 +325,71 @@ bool pcilabs_advanced_physical_released(void) {
     return true;
 }
 
+bool pcilabs_advanced_input_down(uint8_t row, uint8_t col) {
+    const uint8_t id = row_starts[row] + col;
+    if (id >= row_starts[row + 1] || !active || !routes[id] || routes[id] > active->count) return false;
+    const uint8_t index = routes[id] - 1;
+    const uint8_t *entry = active->entries[index];
+    const runtime_t *state = &runtime[index];
+    if (!pair_mode(entry[0])) return state->pressed || state->stages;
+    return state->pair_inputs & (entry[2] == id ? 1U : 2U);
+}
+
+static uint16_t advanced_travel(uint8_t id) {
+    const keypos_t pos = position(id);
+    const analog_key_t *key = &keys[pos.row][pos.col];
+    return key->switch_travel ? key->switch_travel : 400;
+}
+
+static uint16_t dks_lower(const uint8_t *entry) {
+    return MIN(le16(entry + 6), advanced_travel(entry[2]));
+}
+
+static uint16_t dks_upper(const uint8_t *entry) {
+    return MIN(le16(entry + 4), dks_lower(entry) - DKS_HYSTERESIS);
+}
+
 static uint16_t rest_depth(uint8_t id, uint8_t route) {
+    if (route == WAIT_CRT_REST || pair_crt(id, route)) return RT_REST_DEPTH / RT_DEPTH_SCALE;
     if (!route || route > ADVANCED_LIMIT) return REST_DEPTH;
     const uint8_t *entry = active->entries[route - 1];
     uint16_t threshold;
-    if (entry[0] == DKS) threshold = le16(entry + 4);
+    if (entry[0] == DKS) threshold = dks_upper(entry);
     else if (pair_mode(entry[0])) threshold = le16(entry + (entry[2] == id ? 6 : 11));
     else {
         const keypos_t key = position(id);
         threshold = keys[key.row][key.col].actuation_point;
     }
+    threshold = MIN(threshold, advanced_travel(id));
     return MIN(REST_DEPTH, threshold > DKS_HYSTERESIS ? threshold - DKS_HYSTERESIS : 0);
 }
 
-static bool pair_input(runtime_t *state, const uint8_t *config, uint8_t id, uint8_t index) {
-    const keypos_t position_in_matrix = position(id);
-    const analog_key_t *base = &keys[position_in_matrix.row][position_in_matrix.col];
-    analog_key_t sample;
-    sample.switch_type = base->switch_type;
-    sample.value = base->value;
+static key_config_t pair_config(const analog_key_t *base, const uint8_t *config) {
+    key_config_t sample = pcilabs_effective_key_config(base);
+    sample.mode = config[0];
     sample.actuation_point = le16(config + 1);
     sample.press_sensitivity = config[3];
     sample.release_sensitivity = config[4];
-    sample.press_hysteresis = base->press_hysteresis;
-    sample.release_hysteresis = base->release_hysteresis;
-    sample.deadzone = base->deadzone;
-    sample.extremum = state->extremum[index];
-    sample.in_cda_zone = state->cda[index];
-    matrix_row_t bit = (state->pair_inputs >> index) & 1;
-    matrix_read_mode_array[config[0]](&bit, 0, &sample);
-    state->extremum[index] = sample.extremum;
-    state->cda[index] = sample.in_cda_zone;
-    return bit != 0;
+    pcilabs_normalize_key_config(&sample);
+    return sample;
+}
+
+bool pcilabs_advanced_input_can_rearm(uint8_t row, uint8_t col, uint16_t depth) {
+    if (!active || !active->count) return true;
+    const uint8_t id = row_starts[row] + col;
+    const uint8_t layer = effective_layer();
+    if (id >= row_starts[row + 1] || layer >= DYNAMIC_KEYMAP_LAYER_COUNT || !assigned[layer][id]) return true;
+    const uint8_t *entry = active->entries[assigned[layer][id] - 1];
+    if (entry[0] == DKS) return depth < dks_upper(entry) * RT_DEPTH_SCALE;
+    if (!pair_mode(entry[0])) return true;
+    return pcilabs_key_can_rearm(pair_config(&keys[row][col], entry + (entry[2] == id ? 5 : 10)), depth, advanced_travel(id));
+}
+
+static bool pair_input(runtime_t *state, const uint8_t *config, uint8_t id, uint8_t index) {
+    const keypos_t pos = position(id);
+    const analog_key_t *base = &keys[pos.row][pos.col];
+    const bool down = (state->pair_inputs & (1U << index)) != 0;
+    return pcilabs_actuate(pair_config(base, config), &state->rt[index], down, base->depth, base->value, advanced_travel(id));
 }
 
 static void process_pair(runtime_t *state, const uint8_t *entry, uint8_t route, uint32_t now) {
@@ -343,8 +399,8 @@ static void process_pair(runtime_t *state, const uint8_t *entry, uint8_t route, 
         if (routes[id] == route && keyboard_allowed(id)) {
             if (pair_input(state, entry + 5 + i * 5, id, i)) inputs |= 1 << i;
         } else {
-            state->cda[i] = false;
-            state->extremum[i] = read_depth(id);
+            state->rt[i] = (rapid_trigger_state_t){0};
+            if (routes[id] == route) wait_for_rest(id);
         }
     }
     const uint8_t fresh = inputs & ~state->pair_inputs;
@@ -406,7 +462,7 @@ static void dks_stage(runtime_t *state, const uint8_t *entry, uint8_t step) {
 }
 
 static void process_dks(runtime_t *state, const uint8_t *entry) {
-    const uint16_t value = read_depth(entry[2]), upper = le16(entry + 4), lower = le16(entry + 6);
+    const uint16_t value = read_depth(entry[2]), upper = dks_upper(entry), lower = dks_lower(entry);
     if (!(state->stages & 1) && value >= upper) dks_stage(state, entry, 0);
     if ((state->stages & 1) && !(state->stages & 2) && value >= lower) dks_stage(state, entry, 1);
     if ((state->stages & 2) && !(state->stages & 4) && value <= lower - DKS_HYSTERESIS) dks_stage(state, entry, 2);
@@ -498,20 +554,39 @@ static void process_timed(runtime_t *state, const uint8_t *entry, bool down, uin
     state->long_press = false;
 }
 
+static bool table_inputs_at_rest(const advanced_table_t *table, const matrix_row_t *physical) {
+    if (!table) return true;
+    for (uint8_t i = 0; i < table->count; ++i) {
+        const uint8_t *entry = table->entries[i];
+        const uint8_t count = pair_mode(entry[0]) ? 2 : 1;
+        for (uint8_t j = 0; j < count; ++j) {
+            const keypos_t key = position(entry[2 + j]);
+            if (!gd32_matrix_key_ready(key.row, key.col) || keys[key.row][key.col].depth > RT_REST_DEPTH ||
+                (physical[key.row] & ((matrix_row_t)1 << key.col))) return false;
+        }
+    }
+    return true;
+}
+
 void pcilabs_advanced_scan(matrix_row_t *keyboard, const matrix_row_t *physical, uint32_t now) {
     const uint32_t session = usb_xinput_session();
     if (session != usb_session) {
         usb_session = session;
         pcilabs_advanced_clear();
     }
+    if (pending_table && pcilabs_advanced_physical_released() &&
+        table_inputs_at_rest(active, physical) && table_inputs_at_rest(pending_table, physical)) {
+        pcilabs_advanced_load(pending_table);
+    }
     if (!active || !active->count) {
         for (uint8_t id = 0; id < KEY_COUNT; ++id) {
             if (!routes[id]) continue;
-            if (routes[id] == WAIT_REST) {
+            if (waiting_for_rest(routes[id])) {
                 const keypos_t key = position(id);
                 keyboard[key.row] &= ~((matrix_row_t)1 << key.col);
             }
-            if (read_depth(id) <= REST_DEPTH) routes[id] = FREE;
+            const keypos_t key = position(id);
+            if (gd32_matrix_key_ready(key.row, key.col) && keys[key.row][key.col].depth <= rest_depth(id, routes[id]) * RT_DEPTH_SCALE) routes[id] = FREE;
         }
         return;
     }
@@ -519,10 +594,9 @@ void pcilabs_advanced_scan(matrix_row_t *keyboard, const matrix_row_t *physical,
     for (uint8_t id = 0; id < KEY_COUNT; ++id) {
         const keypos_t key = position(id);
         const matrix_row_t mask = (matrix_row_t)1 << key.col;
-        const uint16_t depth = read_depth(id);
         if (routes[id] == FREE) {
             const uint8_t assignment = layer < DYNAMIC_KEYMAP_LAYER_COUNT ? assigned[layer][id] : 0;
-            if (assignment && (depth > rest_depth(id, assignment) || (physical[key.row] & mask)) &&
+            if (assignment && (keys[key.row][key.col].depth > rest_depth(id, assignment) * RT_DEPTH_SCALE || (physical[key.row] & mask)) &&
                 !pcilabs_profile_shortcut_active(key.row, key.col) && keyboard_allowed(id)) {
                 routes[id] = assignment;
                 locked_codes[id] = keymap_key_to_keycode(layer_switch_get_layer(key), key);
@@ -535,8 +609,15 @@ void pcilabs_advanced_scan(matrix_row_t *keyboard, const matrix_row_t *physical,
         const uint8_t id = entry[2], mode = entry[0], route = index + 1;
         runtime_t *state = &runtime[index];
         if (mode != DKS) service_outputs(state, entry, now);
-        if (pair_mode(mode)) process_pair(state, entry, route, now);
-        else if (!keyboard_allowed(id)) {
+        if (pair_mode(mode)) {
+            if (entry[1] != layer && (routes[id] == route || routes[entry[3]] == route)) {
+                if (routes[id] == route) wait_for_rest(id);
+                if (routes[entry[3]] == route) wait_for_rest(entry[3]);
+                clear_entry(index);
+            } else {
+                process_pair(state, entry, route, now);
+            }
+        } else if (!keyboard_allowed(id)) {
             clear_entry(index);
             if (mode == DKS && routes[id] == route) routes[id] = WAIT_REST;
         } else if (mode == DKS) {
@@ -552,7 +633,8 @@ void pcilabs_advanced_scan(matrix_row_t *keyboard, const matrix_row_t *physical,
         if (routes[id] == FREE) continue;
         const keypos_t key = position(id);
         const matrix_row_t mask = (matrix_row_t)1 << key.col;
-        if (!(physical[key.row] & mask) && read_depth(id) <= rest_depth(id, routes[id])) routes[id] = FREE;
+        if (gd32_matrix_key_ready(key.row, key.col) && !(physical[key.row] & mask) &&
+            keys[key.row][key.col].depth <= rest_depth(id, routes[id]) * RT_DEPTH_SCALE) routes[id] = FREE;
     }
 }
 
@@ -602,9 +684,8 @@ void pcilabs_advanced_receive(const uint8_t *data, uint8_t length, advanced_tabl
             transfer_kind = COMMIT;
             if (crc16(bytes, sizeof(transfer)) == transfer_crc && table_valid(&transfer)) {
                 if (memcmp(table, &transfer, sizeof(transfer))) {
-                    pcilabs_advanced_clear();
                     *table = transfer;
-                    pcilabs_advanced_load(table);
+                    pending_table = table;
                 }
                 reply[4] = 0;
             }

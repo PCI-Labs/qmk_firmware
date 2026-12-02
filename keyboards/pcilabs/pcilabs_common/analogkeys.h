@@ -9,6 +9,7 @@ SPDX-License-Identifier: GPL-2.0-or-later
 #include <stdbool.h>
 #include <stddef.h>
 #include "config.h"
+#include "rapid_trigger.h"
 
 
 typedef enum __attribute__((__packed__)) { static_actuation, dynamic_actuation, continuous_dynamic_actuation, dynamic_keystroke } analog_mode_t;
@@ -38,15 +39,21 @@ _Static_assert(offsetof(key_config_t, gamepad_target) == 7, "Key config EEPROM l
 
 typedef struct {
     uint16_t value;
-    uint16_t extremum;
+    uint16_t depth;
+#ifdef PCILABS_GD32_LUT_CALIBRATION
+    uint16_t switch_travel;
+#endif
     int32_t  offset;
-    bool     in_cda_zone;
+    rapid_trigger_state_t rt;
     uint16_t raw;
+    bool     down;
+    bool     config_pending;
+    key_config_t previous_config;
     uint16_t (*lut)[LUT_VALUE_COUNT];
     key_config_t; // gcc extension, use -fplan9-extensions
     struct {
         uint32_t sum;
-        uint32_t buf[SMA_SAMPLE_SIZE];
+        uint16_t buf[SMA_SAMPLE_SIZE];
         uint8_t  index;
     } SMA;
 } analog_key_t;
